@@ -1,11 +1,19 @@
-use std::fs::create_dir_all;
+// Modified by the Spiral authors, 2026: the build remaps the paths it embeds
+// in the library (BuildPathRemap), and its features are shared with the Swift
+// build.
+
+use std::{env, ffi::OsString, fs::create_dir_all};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use uniffi_bindgen::bindings::{GenerateOptions, TargetLanguage, generate};
 use xshell::cmd;
 
-use crate::{Result, sh, workspace};
+use crate::{
+    Result,
+    ffi_build::{BuildPathRemap, FFI_FEATURES, target_rustflags_variable},
+    sh, workspace,
+};
 
 struct PackageValues {
     name: &'static str,
@@ -22,10 +30,9 @@ impl Package {
     fn values(self) -> PackageValues {
         match self {
             Package::CryptoSDK => PackageValues { name: "matrix-sdk-crypto-ffi", features: "" },
-            Package::FullSDK => PackageValues {
-                name: "matrix-sdk-ffi",
-                features: "sentry,experimental-x509-identity-verification",
-            },
+            // Spiral: upstream also enables experimental-x509-identity-verification,
+            // which no Spiral app uses.
+            Package::FullSDK => PackageValues { name: "matrix-sdk-ffi", features: FFI_FEATURES },
         }
     }
 }
@@ -167,9 +174,31 @@ fn build_for_android_target(
     features: &str,
 ) -> Result<Utf8PathBuf> {
     let sh = sh();
+
+    // Spiral: a build that would leave the path remapping out stops instead.
+    check_no_override(|variable| env::var_os(variable), target)?;
+
+    // Spiral: the C flags are per target. cargo-ndk adds the target's own
+    // `--target` to the most specific variable that is set, and in a plain
+    // `CFLAGS` that would reach the C code built for the host, too.
+    let remap = BuildPathRemap::new()?;
+    let rustflags_variable = target_rustflags_variable(target);
+    let rustflags = remap.rustflags_after(&rustflags_variable);
+    let _rustflags_guard = sh.push_env(rustflags_variable, rustflags);
+    let _cflags_guards = ["CFLAGS", "CXXFLAGS"].map(|variable| {
+        let variable = format!("{variable}_{target}");
+        let flags = remap.cflags_after(&variable);
+        sh.push_env(variable, flags)
+    });
+    let _wrapper_guard =
+        remap.manifest_dir_wrapper()?.map(|wrapper| sh.push_env("RUSTC_WRAPPER", wrapper));
+
+    // `cargo build` would also produce the `lib` crate type, which silently
+    // disables the profile's LTO. `cargo rustc` restricts the output to the
+    // dynamic library, which `--lib` keeps apart from the packages' binaries.
     cmd!(
         sh,
-        "cargo ndk --target {target} -o {dest_dir} build --profile {profile} --package {package_name} --features {features}"
+        "cargo ndk --target {target} -o {dest_dir} rustc --lib --profile {profile} --package {package_name} --features {features} --crate-type cdylib"
     )
     .run()?;
 
@@ -179,4 +208,65 @@ fn build_for_android_target(
     let package_camel = package_name.replace('-', "_");
     let lib_name = format!("lib{package_camel}.so");
     Ok(workspace::target_path()?.join(target).join(profile_dir_name).join(lib_name))
+}
+
+/// Spiral: an error when the environment holds a variable that takes the place
+/// of one this build sets; `var` reads an environment variable.
+fn check_no_override(var: impl Fn(&str) -> Option<OsString>, target: &str) -> Result<()> {
+    // Cargo takes the first of these that is set, even to nothing, and leaves
+    // the target's own flags out.
+    for variable in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"] {
+        if var(variable).is_some() {
+            let instead = target_rustflags_variable(target);
+            return Err(format!(
+                "{variable} is set, so cargo would ignore the flags that remap the paths: \
+                 unset it and put your flags in {instead}"
+            )
+            .into());
+        }
+    }
+    if var("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty()) {
+        return Err("RUSTC_WRAPPER is set, but this build needs its own to remap the paths: \
+                    unset it"
+            .into());
+    }
+    Ok(())
+}
+
+// The xtask binary has `test = false`: `cargo test -p xtask --bin xtask` runs
+// these.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(name: &str, value: &str) -> Result<(), String> {
+        check_no_override(
+            |variable| (variable == name).then(|| value.into()),
+            "aarch64-linux-android",
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn test_flags_that_replace_the_targets_are_refused() {
+        for variable in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
+            for value in ["-Cdebuginfo=1", ""] {
+                let error = check(variable, value).expect_err("it is refused");
+                assert!(error.starts_with(variable), "{error}");
+                assert!(error.ends_with("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_rustc_wrapper_is_refused() {
+        check("RUSTC_WRAPPER", "sccache").expect_err("it is refused");
+        check("RUSTC_WRAPPER", "").expect("an empty one is none");
+    }
+
+    #[test]
+    fn test_the_targets_own_flags_are_accepted() {
+        check("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", "-Cdebuginfo=1")
+            .expect("they are kept");
+    }
 }

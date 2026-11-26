@@ -27,9 +27,12 @@
 // Kept beside `spiral_apps.rs` (Brief 0063 posture: what this fork adds
 // lives in modules of its own, never in upstream's files).
 
-use matrix_sdk::ruma::events::{
-    AnySyncTimelineEvent, StateEventType, TimelineEventType,
-    room::power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent},
+use matrix_sdk::{
+    deserialized_responses::RawAnySyncOrStrippedState,
+    ruma::events::{
+        AnySyncTimelineEvent, StateEventType, TimelineEventType,
+        room::power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent},
+    },
 };
 
 use crate::{error::ClientError, room::Room};
@@ -91,18 +94,75 @@ impl Room {
         let may_edit = power_levels
             .user_can_send_state(self.inner.own_user_id(), StateEventType::RoomPowerLevels);
 
-        if allow_at_default(&mut power_levels, &event_types).is_empty() {
+        let changed = allow_at_default(&mut power_levels, &event_types);
+        if changed.is_empty() {
             return Ok(true);
         }
         if !may_edit {
             return Ok(false);
         }
 
-        let content = RoomPowerLevelsEventContent::try_from(power_levels)
-            .map_err(|e| ClientError::Generic { msg: e.to_string(), details: None })?;
-        self.inner.send_state_event(content).await?;
+        // Only the missing keys are added to the room's own content. A round
+        // trip through ruma's `RoomPowerLevels` would rewrite the person's
+        // whole event: ruma folds alias names into one event type (it kept
+        // `org.matrix.msc3401.call.member` and dropped `m.call.member`, so a
+        // client sending the stable name was refused) and drops fields it
+        // doesn't model.
+        let level = serde_json::Value::from(i64::from(power_levels.users_default));
+        let content = match self.raw_power_levels_content().await? {
+            Some(mut content) => {
+                add_event_levels(&mut content, &changed, level);
+                content
+            }
+            // No event yet: nothing of the person's to keep.
+            None => serde_json::to_value(
+                RoomPowerLevelsEventContent::try_from(power_levels)
+                    .map_err(|e| ClientError::Generic { msg: e.to_string(), details: None })?,
+            )
+            .map_err(|e| ClientError::Generic { msg: e.to_string(), details: None })?,
+        };
+        self.inner
+            .send_state_event_raw(StateEventType::RoomPowerLevels.to_string().as_str(), "", content)
+            .await?;
 
         Ok(true)
+    }
+}
+
+impl Room {
+    /// The room's `m.room.power_levels` content as the server holds it.
+    async fn raw_power_levels_content(&self) -> Result<Option<serde_json::Value>, ClientError> {
+        let Some(RawAnySyncOrStrippedState::Sync(raw)) = self
+            .inner
+            .get_state_event(StateEventType::RoomPowerLevels, "")
+            .await
+            .map_err(ClientError::from_err)?
+        else {
+            return Ok(None);
+        };
+        let event: serde_json::Value = raw
+            .deserialize_as_unchecked()
+            .map_err(|e| ClientError::Generic { msg: e.to_string(), details: None })?;
+        Ok(event.get("content").filter(|content| content.is_object()).cloned())
+    }
+}
+
+/// Set `events[type] = level` for each of `event_types` in a power levels
+/// content, leaving every other key as it is.
+fn add_event_levels(
+    content: &mut serde_json::Value,
+    event_types: &[String],
+    level: serde_json::Value,
+) {
+    let Some(object) = content.as_object_mut() else { return };
+    let events = object.entry("events").or_insert_with(|| serde_json::json!({}));
+    if !events.is_object() {
+        *events = serde_json::json!({});
+    }
+    if let Some(events) = events.as_object_mut() {
+        for event_type in event_types {
+            events.insert(event_type.clone(), level.clone());
+        }
     }
 }
 
@@ -128,6 +188,61 @@ mod tests {
     }
 
     const TYPES: [&str; 2] = ["com.spiral.tools", "io.element.functional_members"];
+
+    /// The person's own keys survive: alias names ruma folds together,
+    /// fields it doesn't model, other `notifications` keys.
+    #[test]
+    fn only_the_missing_keys_are_added_to_the_rooms_content() {
+        let mut content = serde_json::json!({
+            "users": { "@owner:spiral.md": 100 },
+            "users_default": 0,
+            "state_default": 50,
+            "events": {
+                "m.call.member": 0,
+                "org.matrix.msc3401.call.member": 0,
+                "m.beacon_info": 0,
+                "m.room.name": 50,
+            },
+            "notifications": { "room": 50, "org.example.other": 10 },
+            "org.example.unknown": true,
+        });
+        let types: Vec<String> = TYPES.iter().map(|t| (*t).to_owned()).collect();
+
+        super::add_event_levels(&mut content, &types, serde_json::json!(0));
+
+        assert_eq!(
+            content,
+            serde_json::json!({
+                "users": { "@owner:spiral.md": 100 },
+                "users_default": 0,
+                "state_default": 50,
+                "events": {
+                    "m.call.member": 0,
+                    "org.matrix.msc3401.call.member": 0,
+                    "m.beacon_info": 0,
+                    "m.room.name": 50,
+                    "com.spiral.tools": 0,
+                    "io.element.functional_members": 0,
+                },
+                "notifications": { "room": 50, "org.example.other": 10 },
+                "org.example.unknown": true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_content_without_events_gets_them() {
+        let mut content = serde_json::json!({ "users_default": 0 });
+        super::add_event_levels(
+            &mut content,
+            &["com.spiral.tools".to_owned()],
+            serde_json::json!(0),
+        );
+        assert_eq!(
+            content,
+            serde_json::json!({ "users_default": 0, "events": { "com.spiral.tools": 0 } })
+        );
+    }
 
     fn types() -> Vec<String> {
         TYPES.iter().map(|t| (*t).to_owned()).collect()

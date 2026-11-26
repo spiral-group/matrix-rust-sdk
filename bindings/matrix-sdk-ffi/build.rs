@@ -1,3 +1,5 @@
+// Modified by the Spiral authors, 2026: a build ID in the Android library.
+//
 // Copyright 2025 The Matrix.org Foundation C.I.C.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -66,6 +68,16 @@ fn setup_x86_64_android_workaround() {
     }
 }
 
+/// Gives the Android library a build ID, which is what a crash report and the
+/// symbols kept aside for it are matched by. The NDK's clang adds none, and
+/// upstream's releases pass the flag in `RUSTFLAGS`, where it replaces the
+/// target's own flags, the path remapping of `cargo xtask kotlin` among them.
+fn setup_android_build_id() {
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "android") {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,--build-id");
+    }
+}
+
 /// Adds a workaround for watchOS simulator builds to manually link against the
 /// CoreFoundation framework in order to avoid linker errors. Otherwise, errors
 /// like the following may occur:
@@ -98,6 +110,7 @@ fn get_clang_major_version(clang_path: &Path) -> String {
 
 fn main() -> Result<(), Box<dyn Error>> {
     setup_x86_64_android_workaround();
+    setup_android_build_id();
     setup_watchos_simulator_workaround();
     uniffi::generate_scaffolding("./src/api.udl").expect("Building the UDL file failed");
 

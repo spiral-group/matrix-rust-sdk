@@ -2862,7 +2862,7 @@ async fn test_a_gap_in_a_whole_thread_makes_its_count_partial() {
 
     let reply = |n: u32| {
         f.text_msg(format!("reply {n}"))
-            .event_id(&ruma::EventId::parse(format!("${n}")).unwrap())
+            .event_id(ruma::EventId::parse(format!("${n}")).unwrap())
             .in_thread(root, root)
     };
     server
@@ -2981,7 +2981,7 @@ fn reply_at(
     ts: u64,
 ) -> matrix_sdk_test::event_factory::EventBuilder<RoomMessageEventContent> {
     f.text_msg(format!("reply {n}"))
-        .event_id(&ruma::EventId::parse(format!("$r{n}")).unwrap())
+        .event_id(ruma::EventId::parse(format!("$r{n}")).unwrap())
         .in_thread(root, root)
         .server_ts(ts)
 }
@@ -3553,4 +3553,47 @@ async fn test_a_newer_reply_redacted_after_a_restart_leaves_the_count_beside_ano
     assert_eq!(thread_info.summary().num_replies, 2);
     let rebuilt = room.timeline().await.unwrap();
     wait_for_root_thread_summary(&rebuilt, root, (2, Some("reply 2"))).await;
+}
+
+/// Upstream now routes a reaction to a thread root, and an edit of it, into
+/// that thread (`ed136c696`). Neither is a reply: the summary the server
+/// bundled with the root stays. (A limited sync resets the room's timeline,
+/// so the root isn't there to look at afterwards.)
+#[async_test]
+async fn test_a_reaction_and_an_edit_of_a_thread_root_keep_its_bundled_summary() {
+    let server = MatrixMockServer::new().await;
+    let client = client_with_threading_support(&server).await;
+    let room_id = room_id!("!a:b.c");
+    let room = server.sync_joined_room(&client, room_id).await;
+    let f = EventFactory::new().room(room_id).sender(User::Alice);
+    let root = event_id!("$root");
+
+    let event = f.text_msg("an old thread").event_id(root).with_bundled_thread_summary(
+        f.text_msg("reply 42").event_id(event_id!("$42")).in_thread(root, event_id!("$41")).into(),
+        42,
+        false,
+    );
+    server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(event)).await;
+    let timeline = room.timeline().await.unwrap();
+    wait_for_root_thread_summary(&timeline, root, (42, Some("reply 42"))).await;
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.reaction(root, "👍").event_id(event_id!("$reaction")))
+                .add_timeline_event(
+                    f.text_msg("* an old thread, edited")
+                        .edit(
+                            root,
+                            RoomMessageEventContentWithoutRelation::text_plain(
+                                "an old thread, edited",
+                            ),
+                        )
+                        .event_id(event_id!("$edit")),
+                ),
+        )
+        .await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(root_thread_summary(&timeline, root).await, Some((42, Some("reply 42".to_owned()))));
 }

@@ -148,7 +148,7 @@ mod tests {
             .on_builder(|b| b.cross_process_store_config(CrossProcessLockConfig::SingleProcess))
             .build()
             .await;
-        Client::new(sdk, None, None).await.unwrap()
+        Client::new(sdk, None, None, None).await.unwrap()
     }
 
     async fn mount_capabilities(server: &MatrixMockServer, profile_fields: serde_json::Value) {

@@ -218,7 +218,7 @@ mod tests {
             .on_builder(|b| b.cross_process_store_config(CrossProcessLockConfig::SingleProcess))
             .build()
             .await;
-        Client::new(sdk, None, None).await.unwrap()
+        Client::new(sdk, None, None, None).await.unwrap()
     }
 
     #[tokio::test]

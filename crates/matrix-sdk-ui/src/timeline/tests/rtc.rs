@@ -3,13 +3,13 @@
 
 //! Tests for RTC notification timeline items.
 
-use std::ops::Add;
+use std::{ops::Add, sync::LazyLock};
 
 use assert_matches::assert_matches;
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt};
 use matrix_sdk_base::CallIntentConsensus;
-use matrix_sdk_test::{ALICE, BOB, CAROL, User};
+use matrix_sdk_test::User;
 use ruma::{
     event_id,
     events::rtc::notification::{CallIntent, NotificationType, RtcNotificationEventContent},
@@ -18,6 +18,12 @@ use stream_assert::{assert_next_matches, assert_pending};
 
 use super::*;
 use crate::timeline::{RtcCallOutcome, TimelineItemContent, controller::ActiveCallInfo};
+
+// Spiral: upstream removed the static test users (`6055e09fb`); the same IDs
+// through `User`.
+static ALICE: LazyLock<&UserId> = LazyLock::new(|| User::Alice.into());
+static BOB: LazyLock<&UserId> = LazyLock::new(|| User::Bob.into());
+static CAROL: LazyLock<&UserId> = LazyLock::new(|| User::Carol.into());
 
 /// Test that `handle_rtc_members_update` correctly updates the active_members
 /// of the RtcNotification timeline item.

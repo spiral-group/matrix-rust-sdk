@@ -72,19 +72,41 @@ impl LiveKitTransport {
         Err(Error::NoTransport)
     }
 
+    /// The first advertised transport that names a secure authorisation
+    /// service.
+    ///
+    /// Authorisation goes through the service's `/sfu/get`, so a transport is
+    /// usable only when it names `livekit_service_url`. Since MSC4195 settled,
+    /// the legacy `livekit` type carries it, and the stable `m.livekit` type
+    /// may still carry it, deprecated, next to the SFU `url`. A stable
+    /// transport with only `url` asks for the homeserver's token endpoint,
+    /// which this client doesn't use: it is skipped, so a homeserver that
+    /// announces both types (ours does, legacy first) is served by the
+    /// legacy one.
     fn pick(transports: &[RtcTransport]) -> Option<Self> {
-        transports.iter().find_map(|transport| match transport {
-            RtcTransport::LiveKit(livekit) if Self::is_transport_secure(&livekit.service_url) => {
-                Some(Self { service_url: livekit.service_url.clone() })
-            }
-            RtcTransport::LiveKit(livekit) => {
+        transports.iter().find_map(|transport| {
+            #[allow(deprecated)]
+            let service_url = match transport {
+                RtcTransport::LiveKit(livekit) => livekit.service_url.as_deref(),
+                RtcTransport::LegacyLiveKit(livekit) => livekit.service_url.as_deref(),
+                _ => None,
+            };
+            let Some(service_url) = service_url else {
+                debug!(
+                    transport_type = transport.transport_type(),
+                    "Ignoring a MatrixRTC transport without an authorisation service"
+                );
+                return None;
+            };
+            if Self::is_transport_secure(service_url) {
+                Some(Self { service_url: service_url.to_owned() })
+            } else {
                 warn!(
-                    service_url = %livekit.service_url,
+                    %service_url,
                     "Ignoring a MatrixRTC transport that is not served over https"
                 );
                 None
             }
-            _ => None,
         })
     }
 
@@ -207,7 +229,71 @@ fn join_path(base: &str, path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk_test::async_test;
+    use serde_json::json;
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
     use super::*;
+    use crate::test_utils::mocks::MatrixMockServer;
+
+    async fn mock_rtc_transports(server: &MatrixMockServer, transports: serde_json::Value) {
+        Mock::given(method("GET"))
+            .and(path_regex(r"/rtc/transports$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "rtc_transports": transports })),
+            )
+            .named("rtc transports")
+            .mount(server.server())
+            .await;
+    }
+
+    /// Discovery end to end with what Spiral's homeserver answers on
+    /// `/rtc/transports`: the legacy service is used.
+    #[async_test]
+    async fn test_discovery_uses_the_service_our_homeserver_announces() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        mock_rtc_transports(
+            &server,
+            json!([
+                { "type": "livekit", "livekit_service_url": "https://rtc.example.org/livekit/jwt" },
+                { "type": "m.livekit", "url": "wss://rtc.example.org/livekit/sfu" },
+            ]),
+        )
+        .await;
+
+        let transport = LiveKitTransport::discover(&client).await.expect("a transport");
+        assert_eq!(transport.service_url, "https://rtc.example.org/livekit/jwt");
+    }
+
+    /// An endpoint that offers only a stable transport without a service
+    /// falls back to `.well-known`, where our Caddy serves the legacy focus.
+    #[async_test]
+    async fn test_discovery_falls_back_to_the_well_known_legacy_focus() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        mock_rtc_transports(
+            &server,
+            json!([{ "type": "m.livekit", "url": "wss://rtc.example.org/livekit/sfu" }]),
+        )
+        .await;
+        server
+            .mock_well_known()
+            .ok_json(json!({
+                "m.homeserver": { "base_url": server.uri() },
+                "org.matrix.msc4143.rtc_foci": [
+                    { "type": "livekit", "livekit_service_url": "https://rtc.example.org/livekit/jwt" },
+                ],
+            }))
+            .mount()
+            .await;
+
+        let transport = LiveKitTransport::discover(&client).await.expect("a transport");
+        assert_eq!(transport.service_url, "https://rtc.example.org/livekit/jwt");
+    }
 
     #[test]
     fn join_path_normalises_separators() {
@@ -243,12 +329,66 @@ mod tests {
         }
     }
 
+    fn transports(json: serde_json::Value) -> Vec<RtcTransport> {
+        serde_json::from_value(json).expect("the transports must deserialize")
+    }
+
     #[test]
     fn an_insecure_transport_is_never_picked() {
-        let insecure = RtcTransport::LiveKit(ruma::api::client::rtc::LiveKitRtcTransport::new(
-            "http://rtc.example.org/jwt".to_owned(),
-        ));
-        assert!(LiveKitTransport::pick(&[insecure]).is_none());
+        let insecure = transports(serde_json::json!([
+            { "type": "livekit", "livekit_service_url": "http://rtc.example.org/jwt" },
+            { "type": "m.livekit", "url": "wss://rtc.example.org/sfu",
+              "livekit_service_url": "http://rtc.example.org/jwt" },
+        ]));
+        assert!(LiveKitTransport::pick(&insecure).is_none());
+    }
+
+    /// Exactly what Spiral's homeserver announces (`synapse-homeserver.yaml`
+    /// in the platform's deploy config): the legacy type first, then the
+    /// stable one with the SFU's URL only.
+    #[test]
+    fn our_homeservers_transports_pick_the_legacy_service() {
+        let ours = transports(serde_json::json!([
+            { "type": "livekit", "livekit_service_url": "https://rtc.example.org/livekit/jwt" },
+            { "type": "m.livekit", "url": "wss://rtc.example.org/livekit/sfu" },
+        ]));
+        assert_eq!(
+            LiveKitTransport::pick(&ours),
+            Some(LiveKitTransport {
+                service_url: "https://rtc.example.org/livekit/jwt".to_owned()
+            })
+        );
+
+        // The same pair in the other order still finds the service.
+        let reversed: Vec<_> = ours.into_iter().rev().collect();
+        assert_eq!(
+            LiveKitTransport::pick(&reversed),
+            Some(LiveKitTransport {
+                service_url: "https://rtc.example.org/livekit/jwt".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_stable_transport_naming_its_service_is_picked() {
+        let stable = transports(serde_json::json!([
+            { "type": "m.livekit", "url": "wss://rtc.example.org/sfu",
+              "livekit_service_url": "https://rtc.example.org/jwt" },
+        ]));
+        assert_eq!(
+            LiveKitTransport::pick(&stable),
+            Some(LiveKitTransport { service_url: "https://rtc.example.org/jwt".to_owned() })
+        );
+    }
+
+    #[test]
+    fn transports_without_a_service_are_not_picked() {
+        let none = transports(serde_json::json!([
+            { "type": "m.livekit", "url": "wss://rtc.example.org/sfu" },
+            { "type": "livekit", "url": "wss://rtc.example.org/sfu" },
+            { "type": "org.example.other", "livekit_service_url": "https://rtc.example.org/jwt" },
+        ]));
+        assert!(LiveKitTransport::pick(&none).is_none());
     }
 
     #[test]

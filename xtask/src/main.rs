@@ -1,6 +1,9 @@
+// Modified by the Spiral authors, 2026: the ffi_build module.
+
 #![allow(unexpected_cfgs)]
 
 mod ci;
+mod ffi_build;
 mod fixup;
 mod kotlin;
 mod log;

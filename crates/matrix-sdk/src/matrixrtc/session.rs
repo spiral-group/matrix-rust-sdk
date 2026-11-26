@@ -899,7 +899,7 @@ impl MatrixRtcSession {
         let state_key = membership_state_key(&self.inner.user_id, &self.inner.device_id);
         let body = Raw::new(&serde_json::json!({})).map_err(Error::Serialization)?;
 
-        let request = delayed_state_event::unstable::Request::new_raw(
+        let request = delayed_state_event::msc4140::Request::new_raw(
             self.room.room_id().to_owned(),
             state_key,
             StateEventType::from(CALL_MEMBER_EVENT_TYPE),
@@ -913,7 +913,7 @@ impl MatrixRtcSession {
     }
 
     async fn update_delayed_event(&self, delay_id: String, action: UpdateAction) -> Result<()> {
-        let request = update_delayed_event::unstable_v1::Request::new(delay_id, action);
+        let request = update_delayed_event::msc4140_v1::Request::new(delay_id, action);
         self.room.client().send(request).await.map_err(Error::from_http)?;
 
         Ok(())
@@ -2199,8 +2199,8 @@ mod tests {
                 "application": "m.call",
                 "call_id": "",
                 "scope": "m.room",
-                "device_id": "DEVICEID",
-                "membershipID": "@example:localhost:DEVICEID",
+                "device_id": "MYD3V1C31D",
+                "membershipID": "@example:localhost:MYD3V1C31D",
                 "expires": 14_400_000,
                 "m.call.intent": "audio",
                 "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
@@ -2225,7 +2225,7 @@ mod tests {
             .unwrap();
 
         assert!(session.is_joined().await);
-        assert_eq!(session.own_identity(), "@example:localhost:DEVICEID");
+        assert_eq!(session.own_identity(), "@example:localhost:MYD3V1C31D");
         // A silent join sends no notification, so there is nothing to decline.
         assert!(session.rtc_notification_event_id().await.is_none());
 
@@ -2823,7 +2823,12 @@ mod tests {
                 client.user_id().unwrap().to_owned(),
                 client.device_id().unwrap().to_string(),
             )
-            .set_livekit_focus(room_id!("!room:localhost").to_string(), SERVICE_URL.to_owned())
+            .set_livekit_focus(
+                Some(room_id!("!room:localhost").to_string()),
+                None,
+                None,
+                Some(SERVICE_URL.to_owned()),
+            )
             .state_key(membership_state_key(client.user_id().unwrap(), client.device_id().unwrap()))
             .event_id(event_id!("$membership-b"));
         server
@@ -2918,7 +2923,7 @@ mod reconciliation_tests {
     > {
         let bob = owned_user_id!("@bob:localhost");
         f.call_membership_state(bob.clone(), "BOB".to_owned())
-            .set_livekit_focus(room().to_string(), SERVICE_URL.to_owned())
+            .set_livekit_focus(Some(room().to_string()), None, None, Some(SERVICE_URL.to_owned()))
             .state_key(membership_state_key(&bob, ruma::device_id!("BOB")))
             .event_id(event_id)
     }
@@ -3810,7 +3815,7 @@ mod reconciliation_tests {
                 client.user_id().unwrap().to_owned(),
                 client.device_id().unwrap().to_string(),
             )
-            .set_livekit_focus(room().to_string(), SERVICE_URL.to_owned())
+            .set_livekit_focus(Some(room().to_string()), None, None, Some(SERVICE_URL.to_owned()))
             .state_key(membership_state_key(client.user_id().unwrap(), client.device_id().unwrap()))
             .event_id(event_id!("$ours"));
         server.sync_room(&client, JoinedRoomBuilder::new(room()).add_state_event(ours)).await;
