@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: a silent event type
+// (`BaseClient::set_silent_event_types`) gets no push actions.
+
 use std::collections::BTreeMap;
 
 use ruma::{
@@ -66,6 +69,12 @@ impl<'a> Notification<'a> {
         Raw<E>: Into<RawAnySyncOrStrippedTimelineEvent>,
         P: Fn(&Action) -> bool,
     {
+        // A silent type never notifies, whatever rule matches it (a room's
+        // "all messages" rule matches every event).
+        if self.state_store.silent_event_types.silences(event) {
+            return &[];
+        }
+
         let actions = self.push_rules.get_actions(event, push_condition_room_ctx).await;
 
         if actions.iter().any(predicate) {

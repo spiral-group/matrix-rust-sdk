@@ -13,7 +13,11 @@
 // limitations under the License.
 
 // Modified by the Spiral authors, 2026: the room's member list requests in
-// flight (MemberListRequest).
+// flight (MemberListRequest); the active service members count is recomputed
+// after each sync (refresh_active_service_members_count); the DM rule counts
+// only service members known from a stored member event or the heroes
+// (known_active_service_members_count), and a recount outside a sync counts
+// again under the store lock before it saves (update_service_member_counts).
 
 #![allow(clippy::assign_op_pattern)] // Triggered by bitflags! usage
 
@@ -62,7 +66,7 @@ use ruma::{
             guest_access::GuestAccess,
             history_visibility::HistoryVisibility,
             join_rules::JoinRule,
-            member::MembershipState,
+            member::{MembershipState, RoomMemberEventContent},
             power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource},
             retention::RoomRetentionEventContent,
         },
@@ -344,6 +348,10 @@ impl Room {
 
     /// Computes if the current room is a DM based on the rules from the
     /// [`DmRoomDefinition`], updating the active service members.
+    ///
+    /// With [`DmRoomDefinition::TwoMembers`], only the service members known
+    /// to be active are left out of the member count, see
+    /// [`Self::known_active_service_members_count`].
     pub async fn compute_is_dm(&self, dm_room_definition: &DmRoomDefinition) -> StoreResult<bool> {
         let is_direct = self.is_direct().await?;
 
@@ -353,10 +361,14 @@ impl Room {
                 if !is_direct {
                     return Ok(false);
                 }
-                let active_service_member_count =
-                    self.update_active_service_members().await?.unwrap_or_default().len() as u64;
+                let known_active_service_member_count = self
+                    .update_service_member_counts()
+                    .await?
+                    .map(|counts| counts.known_active)
+                    .unwrap_or_default();
                 let has_at_most_two_members =
-                    self.active_members_count().saturating_sub(active_service_member_count) <= 2;
+                    self.active_members_count().saturating_sub(known_active_service_member_count)
+                        <= 2;
                 Ok(has_at_most_two_members)
             }
         }
@@ -653,52 +665,117 @@ impl Room {
         self.info.read().pinned_event_ids()
     }
 
-    /// Computes and stores the list of service members that are either in a
-    /// joined or invited state in this room, checking the service member list
-    /// against the locally available room members.
-    pub async fn update_active_service_members(&self) -> StoreResult<Option<Vec<RoomMember>>> {
-        if let Some(service_members) = self.service_members() {
-            let mut found = Vec::new();
-            for user_id in service_members {
-                match self.get_member(&user_id).await {
-                    Ok(Some(member)) => {
-                        // We only care about active members (joined or invited)
-                        if matches!(
-                            member.membership(),
-                            MembershipState::Join | MembershipState::Invite
-                        ) {
-                            found.push(member);
-                        }
-                    }
-                    Ok(None) => (),
-                    Err(error) => return Err(error),
-                }
-            }
+    /// Counts and stores the number of service members that are active
+    /// (joined or invited) in this room, see
+    /// [`Self::active_service_members_count`] for the rule.
+    ///
+    /// The number of [known active service
+    /// members](Self::known_active_service_members_count) is counted and stored
+    /// too.
+    ///
+    /// Returns the count, or `None` if the room has no service members.
+    pub async fn update_active_service_members(&self) -> StoreResult<Option<u64>> {
+        Ok(self.update_service_member_counts().await?.map(|counts| counts.active))
+    }
 
-            trace!("Updating active service members ({}) in room {}", found.len(), self.room_id());
+    /// Counts both numbers of active service members, and saves them if they
+    /// changed.
+    async fn update_service_member_counts(&self) -> StoreResult<Option<ServiceMemberCounts>> {
+        let counts = self.count_service_members().await?;
 
-            let new_active_service_member_count = found.len() as u64;
-            let current_active_service_member_count =
-                self.info.read().summary.active_service_members.unwrap_or_default();
-            if new_active_service_member_count != current_active_service_member_count {
-                self.update_and_save_room_info(|mut info| {
-                    info.update_active_service_member_count(Some(new_active_service_member_count));
-                    (info, RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS)
-                })
-                .await?;
-            }
-
-            Ok(Some(found))
-        } else {
-            if self.info.read().summary.active_service_members.is_some() {
-                self.update_and_save_room_info(|mut info| {
-                    info.update_active_service_member_count(None);
-                    (info, RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS)
-                })
-                .await?;
-            }
-            Ok(None)
+        if !service_member_counts_changed(&self.info.read(), counts) {
+            return Ok(counts);
         }
+
+        // A sync may have saved newer member events and counts since the count
+        // above. A sync saves them and counts again under the store lock, so
+        // count again under that lock: an older count never replaces a newer
+        // one.
+        let store_guard = self.store.lock().lock().await;
+        let counts = self.count_service_members().await?;
+
+        if service_member_counts_changed(&self.info.read(), counts) {
+            self.update_and_save_room_info_with_store_guard(&store_guard, |mut info| {
+                set_service_member_counts(&mut info, counts);
+                (info, RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS)
+            })
+            .await?;
+        }
+
+        Ok(counts)
+    }
+
+    /// Recounts the active service members, like
+    /// [`Self::update_active_service_members`], and updates the cached values
+    /// in memory only.
+    ///
+    /// Returns `true` if a cached value changed. The caller is responsible
+    /// for saving the room info then.
+    pub(crate) async fn refresh_active_service_members_count(&self) -> StoreResult<bool> {
+        let counts = self.count_service_members().await?;
+        let mut updated = false;
+
+        self.info.update_if(|info| {
+            if service_member_counts_changed(info, counts) {
+                set_service_member_counts(info, counts);
+                updated = true;
+            }
+            updated
+        });
+
+        Ok(updated)
+    }
+
+    /// Counts the active service members, reading only their member events
+    /// from the store.
+    ///
+    /// A service member is known to be active when their stored member event
+    /// says they are joined or invited or, with no stored member event, when
+    /// the server names them among the room's heroes. For display, a service
+    /// member with no stored member event counts as active in any case: with
+    /// lazy-loaded members, a member's event is often not stored, and the
+    /// member hints are expected to name the room's current service members.
+    ///
+    /// Returns `None` if the room has no service members.
+    async fn count_service_members(&self) -> StoreResult<Option<ServiceMemberCounts>> {
+        let Some(service_members) = self.service_members() else {
+            return Ok(None);
+        };
+
+        let stored: Vec<MemberEvent> = self
+            .store
+            .get_state_events_for_keys_static::<RoomMemberEventContent, _, _>(
+                self.room_id(),
+                &service_members,
+            )
+            .await?
+            .into_iter()
+            .filter_map(|raw_event| raw_event.deserialize().ok())
+            .collect();
+        let stored_active = stored
+            .iter()
+            .filter(|event| {
+                matches!(event.membership(), MembershipState::Join | MembershipState::Invite)
+            })
+            .count();
+        let with_member_event: HashSet<&UserId> =
+            stored.iter().map(|event| event.user_id()).collect();
+        let without_member_event: Vec<&OwnedUserId> = service_members
+            .iter()
+            .filter(|user_id| !with_member_event.contains(&***user_id))
+            .collect();
+        let heroes_without_member_event = {
+            let info = self.info.read();
+            without_member_event
+                .iter()
+                .filter(|user_id| info.heroes().iter().any(|hero| hero.user_id == ***user_id))
+                .count()
+        };
+
+        Ok(Some(ServiceMemberCounts {
+            active: (without_member_event.len() + stored_active) as u64,
+            known_active: (heroes_without_member_event + stored_active) as u64,
+        }))
     }
 
     /// Computes the joined service members in this room.
@@ -736,8 +813,89 @@ impl Room {
 
     /// Returns a cached value containing the active (joined/invited) service
     /// member count, if known.
+    ///
+    /// It is counted again after every sync that updates the room. A service
+    /// member counts unless their stored member event says they aren't joined
+    /// or invited; one whose member event isn't stored (members are lazy
+    /// loaded) counts.
+    ///
+    /// This count suits display, e.g. a member count without the service
+    /// members. It can be too high when the member hints name users who aren't
+    /// in the room, so use [`Self::known_active_service_members_count`] to
+    /// decide what kind of room this is.
     pub fn active_service_members_count(&self) -> Option<u64> {
         self.info.read().summary.active_service_members
+    }
+
+    /// Returns a cached value containing the number of service members known
+    /// to be active (joined or invited), if known.
+    ///
+    /// A service member is known to be active when their stored member event
+    /// says they are joined or invited or, with no stored member event, when
+    /// the server names them among the room's heroes. Unlike
+    /// [`Self::active_service_members_count`], a service member who is only
+    /// named in the member hints doesn't count, so users named there who were
+    /// never in the room don't lower the member count used to decide whether
+    /// the room is a DM. It is counted again after every sync that updates the
+    /// room, and by [`Self::compute_is_dm`]; until it is first counted, the
+    /// service members among the room's heroes are returned.
+    pub fn known_active_service_members_count(&self) -> Option<u64> {
+        let info = self.info.read();
+        info.summary.known_active_service_members.or_else(|| {
+            let service_members = info.service_members()?;
+            let heroes = info.heroes();
+            Some(
+                service_members
+                    .iter()
+                    .filter(|user_id| heroes.iter().any(|hero| hero.user_id == **user_id))
+                    .count() as u64,
+            )
+        })
+    }
+}
+
+/// The numbers of active service members of a room.
+#[derive(Clone, Copy, Debug)]
+struct ServiceMemberCounts {
+    /// The service members that are joined or invited, or whose member event
+    /// isn't stored.
+    active: u64,
+    /// The service members whose stored member event says they are joined or
+    /// invited, or who have no stored member event and are among the heroes.
+    known_active: u64,
+}
+
+/// Whether a cached number of active service members must change.
+///
+/// The display count follows [`active_service_members_count_changed`]. The
+/// known count is compared exactly: once counted it is never `None` while the
+/// room has service members, so `None` only means it wasn't counted yet, see
+/// [`Room::known_active_service_members_count`].
+fn service_member_counts_changed(info: &RoomInfo, counts: Option<ServiceMemberCounts>) -> bool {
+    active_service_members_count_changed(
+        info.summary.active_service_members,
+        counts.map(|counts| counts.active),
+    ) || info.summary.known_active_service_members != counts.map(|counts| counts.known_active)
+}
+
+/// Caches the numbers of active service members that changed in the room info.
+fn set_service_member_counts(info: &mut RoomInfo, counts: Option<ServiceMemberCounts>) {
+    let active = counts.map(|counts| counts.active);
+    if active_service_members_count_changed(info.summary.active_service_members, active) {
+        info.update_active_service_member_count(active);
+    }
+    info.update_known_active_service_member_count(counts.map(|counts| counts.known_active));
+}
+
+/// Whether the cached number of active service members must change to `new`,
+/// a fresh count (`None` when the room has no service members).
+///
+/// An unknown count and a count of zero are the same while service members
+/// exist, so finding none of them doesn't turn an unknown count into zero.
+fn active_service_members_count_changed(cached: Option<u64>, new: Option<u64>) -> bool {
+    match new {
+        Some(new) => cached.unwrap_or_default() != new,
+        None => cached.is_some(),
     }
 }
 
@@ -777,11 +935,17 @@ mod tests {
     use matrix_sdk_test::{
         JoinedRoomBuilder, SyncResponseBuilder, async_test, event_factory::EventFactory,
     };
-    use ruma::{room_id, user_id};
+    use ruma::{
+        RoomId,
+        events::{AnySyncStateEvent, member_hints::RedactedMemberHintsEventContent},
+        owned_user_id, room_id,
+        serde::Raw,
+        user_id,
+    };
     use serde_json::json;
 
     use super::*;
-    use crate::test_utils::logged_in_base_client;
+    use crate::{StateChanges, test_utils::logged_in_base_client};
 
     #[async_test]
     async fn test_room_heroes_filters_out_service_members() {
@@ -862,6 +1026,669 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([alice_id.to_owned(), bob_id.to_owned()])
         );
+    }
+
+    /// Sync a joined room with the given summary and state events.
+    async fn sync_group(
+        client: &crate::BaseClient,
+        sync_builder: &mut SyncResponseBuilder,
+        room_id: &RoomId,
+        summary: serde_json::Value,
+        state_events: Vec<Raw<AnySyncStateEvent>>,
+    ) {
+        let mut room = JoinedRoomBuilder::new(room_id).set_room_summary(summary);
+        for event in state_events {
+            room = room.add_state_event(event);
+        }
+        let response = sync_builder.add_joined_room(room).build_sync_response();
+        client.receive_sync_response(response).await.unwrap();
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_stays_known_in_a_group() {
+        let client = logged_in_base_client(None).await;
+        let own_user_id = client.session_meta().unwrap().user_id.clone();
+        let alice_id = user_id!("@alice:example.org");
+        let bob_id = user_id!("@bob:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // We, Alice and Bob are in the room, and its hint names a service
+        // member who hasn't joined yet.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, bob_id],
+            }),
+            vec![
+                factory.member(own_user_id).into_raw_sync_state(),
+                factory.member(alice_id).display_name("Alice").into_raw_sync_state(),
+                factory.member(bob_id).display_name("Bob").into_raw_sync_state(),
+                factory
+                    .member(owned_user_id!("@former:example.org"))
+                    .membership(MembershipState::Leave)
+                    .into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        // With no member event stored for it, the hinted user counts.
+        assert_eq!(room.active_service_members_count(), Some(1));
+
+        // The service member joins.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 4,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, bob_id, service_id],
+            }),
+            vec![factory.member(service_id).display_name("Service").into_raw_sync_state()],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(1));
+        assert_eq!(
+            room.cached_display_name(),
+            Some(RoomDisplayName::Calculated("Alice, Bob".to_owned()))
+        );
+        assert_eq!(
+            room.heroes().await.into_iter().map(|hero| hero.user_id).collect::<Vec<_>>(),
+            vec![alice_id.to_owned(), bob_id.to_owned()]
+        );
+
+        // The hint changes: it still names the joined service member, and adds
+        // a user who has left.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({}),
+            vec![
+                factory
+                    .member_hints(BTreeSet::from([
+                        service_id.to_owned(),
+                        owned_user_id!("@former:example.org"),
+                    ]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(1));
+
+        // Bob leaves.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, service_id],
+            }),
+            vec![factory.member(bob_id).membership(MembershipState::Leave).into_raw_sync_state()],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(1));
+        assert_eq!(
+            room.cached_display_name(),
+            Some(RoomDisplayName::Calculated("Alice".to_owned()))
+        );
+        assert_eq!(
+            room.heroes().await.into_iter().map(|hero| hero.user_id).collect::<Vec<_>>(),
+            vec![alice_id.to_owned()]
+        );
+
+        // The count is saved, not only kept in memory.
+        let stored = client
+            .state_store()
+            .get_room_infos(&crate::store::RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].active_service_member_count(), Some(1));
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_and_name_change_in_one_sync() {
+        let client = logged_in_base_client(None).await;
+        let own_user_id = client.session_meta().unwrap().user_id.clone();
+        let alice_id = user_id!("@alice:example.org");
+        let bob_id = user_id!("@bob:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, bob_id],
+            }),
+            vec![
+                factory.member(own_user_id).into_raw_sync_state(),
+                factory.member(alice_id).display_name("Alice").into_raw_sync_state(),
+                factory.member(bob_id).display_name("Bob").into_raw_sync_state(),
+                factory.member(service_id).membership(MembershipState::Leave).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.cached_display_name().unwrap().to_string(), "Alice, Bob");
+        assert_eq!(room.active_service_members_count().unwrap_or_default(), 0);
+
+        // In one sync, Bob leaves and the service member joins.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, service_id],
+            }),
+            vec![
+                factory.member(bob_id).membership(MembershipState::Leave).into_raw_sync_state(),
+                factory.member(service_id).display_name("Service").into_raw_sync_state(),
+            ],
+        )
+        .await;
+
+        // Both values change, one update announces both, and both are saved.
+        assert_eq!(room.active_service_members_count(), Some(1));
+        assert_eq!(room.cached_display_name().unwrap().to_string(), "Alice");
+        let both = RoomInfoNotableUpdateReasons::DISPLAY_NAME
+            | RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS;
+        let mut announced_together = false;
+        while let Ok(update) = notable_updates.try_recv() {
+            announced_together |= update.room_id == room_id && update.reasons.contains(both);
+        }
+        assert!(announced_together);
+        let stored = client
+            .state_store()
+            .get_room_infos(&crate::store::RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].active_service_member_count(), Some(1));
+        assert_eq!(
+            stored[0].cached_display_name,
+            Some(RoomDisplayName::Calculated("Alice".to_owned()))
+        );
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_follows_invites_and_an_emptied_hint() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // An invited service member counts.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 2, "m.invited_member_count": 1 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(alice_id).invited(service_id).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count(), Some(1));
+
+        // A hint that names nobody any more brings the count down, and says so.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({}),
+            vec![factory.member_hints(BTreeSet::new()).sender(alice_id).into_raw_sync_state()],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(0));
+        let mut announced = false;
+        while let Ok(update) = notable_updates.try_recv() {
+            announced |=
+                update.reasons.contains(RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS);
+        }
+        assert!(announced);
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_is_unknown_once_the_hint_is_redacted() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 2, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(service_id).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count(), Some(1));
+
+        // The hint is redacted: the room has no service members any more.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({}),
+            vec![
+                factory
+                    .redacted_state(alice_id, "", RedactedMemberHintsEventContent::new())
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        assert_eq!(room.service_members(), None);
+        assert_eq!(room.active_service_members_count(), None);
+        let mut announced = false;
+        while let Ok(update) = notable_updates.try_recv() {
+            announced |=
+                update.reasons.contains(RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS);
+        }
+        assert!(announced);
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_rises_when_the_hint_names_a_joined_member() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 2, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(service_id).into_raw_sync_state(),
+                factory.member_hints(BTreeSet::new()).sender(alice_id).into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count().unwrap_or_default(), 0);
+
+        // Only the hint changes: it now names the member already joined.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({}),
+            vec![
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(service_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(1));
+    }
+
+    #[async_test]
+    async fn test_a_hinted_user_counts_unless_a_stored_member_event_says_they_left() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // No member event is stored for the hinted user: it counts.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 3, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count(), Some(1));
+
+        // Both writers agree: recounting outside a sync changes nothing and
+        // announces nothing.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        assert_eq!(room.update_active_service_members().await.unwrap(), Some(1));
+        assert_eq!(room.active_service_members_count(), Some(1));
+        assert!(notable_updates.try_recv().is_err());
+
+        // A stored leave: it doesn't count any more.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 2, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(service_id).membership(MembershipState::Leave).into_raw_sync_state(),
+            ],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(0));
+
+        // And both writers still agree.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        assert_eq!(room.update_active_service_members().await.unwrap(), Some(0));
+        assert_eq!(room.active_service_members_count(), Some(0));
+        assert!(notable_updates.try_recv().is_err());
+    }
+
+    #[async_test]
+    async fn test_known_active_service_members_need_a_stored_member_event() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let made_up_id = user_id!("@made-up:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // The hint names two users with no stored member event: both count
+        // for display, neither is known to be active.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 3, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned(), made_up_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count(), Some(2));
+        assert_eq!(room.known_active_service_members_count(), Some(0));
+
+        // One of them joins: it is known to be active, and that is announced
+        // and saved.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({}),
+            vec![factory.member(service_id).into_raw_sync_state()],
+        )
+        .await;
+        assert_eq!(room.active_service_members_count(), Some(2));
+        assert_eq!(room.known_active_service_members_count(), Some(1));
+        let mut announced = false;
+        while let Ok(update) = notable_updates.try_recv() {
+            announced |=
+                update.reasons.contains(RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS);
+        }
+        assert!(announced);
+        let stored = client
+            .state_store()
+            .get_room_infos(&crate::store::RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].known_active_service_member_count(), Some(1));
+
+        // Recounting outside a sync agrees and announces nothing.
+        let mut notable_updates = client.room_info_notable_update_receiver();
+        assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+        assert_eq!(room.known_active_service_members_count(), Some(1));
+        assert!(notable_updates.try_recv().is_err());
+    }
+
+    #[async_test]
+    async fn test_known_active_service_members_trust_the_heroes_only_without_a_member_event() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let quiet_id = user_id!("@quiet:example.org");
+        let former_id = user_id!("@former:example.org");
+        let made_up_id = user_id!("@made-up:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // The hint names a quiet service member among the heroes with no stored
+        // member event, a former one among the (stale) heroes whose leave is
+        // stored, and a made-up user.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, quiet_id, former_id],
+            }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(former_id).membership(MembershipState::Leave).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([
+                        quiet_id.to_owned(),
+                        former_id.to_owned(),
+                        made_up_id.to_owned(),
+                    ]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.active_service_members_count(), Some(2));
+        assert_eq!(room.known_active_service_members_count(), Some(1));
+
+        // A room info saved before the count existed reads the service members
+        // among the heroes until it is counted again.
+        room.info.update_if(|info| {
+            info.update_known_active_service_member_count(None);
+            false
+        });
+        assert_eq!(room.known_active_service_members_count(), Some(2));
+        assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+        assert_eq!(room.known_active_service_members_count(), Some(1));
+    }
+
+    #[async_test]
+    async fn test_a_known_count_of_zero_ignores_stale_hinted_heroes() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let former_id = user_id!("@former:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        // The heroes still name a user whose leave is stored, and the hint
+        // names that user.
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 5,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, former_id],
+            }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(former_id).membership(MembershipState::Leave).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([former_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+
+        // Counted at zero: the stale hero doesn't count.
+        assert_eq!(room.known_active_service_members_count(), Some(0));
+        let stored = client
+            .state_store()
+            .get_room_infos(&crate::store::RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].known_active_service_member_count(), Some(0));
+        assert_eq!(room.update_active_service_members().await.unwrap(), Some(0));
+        assert_eq!(room.known_active_service_members_count(), Some(0));
+    }
+
+    #[async_test]
+    async fn test_a_recount_outside_a_sync_never_saves_over_a_newer_sync_count() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let service_id = user_id!("@service:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({ "m.joined_member_count": 2, "m.invited_member_count": 0 }),
+            vec![
+                factory.member(alice_id).into_raw_sync_state(),
+                factory.member(service_id).into_raw_sync_state(),
+                factory
+                    .member_hints(BTreeSet::from([service_id.to_owned()]))
+                    .sender(alice_id)
+                    .into_raw_sync_state(),
+            ],
+        )
+        .await;
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(room.known_active_service_members_count(), Some(1));
+
+        // A room info saved before the count existed: a recount outside a sync
+        // has something to save.
+        room.info.update_if(|info| {
+            info.update_known_active_service_member_count(None);
+            false
+        });
+
+        // The recount outside a sync reads the stored members while a sync
+        // holds the store lock…
+        let sync_guard = room.store.lock().lock().await;
+        let mut recount = std::pin::pin!(room.update_active_service_members());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(recount.as_mut().poll(&mut context).is_pending());
+
+        // …and the sync saves the service member's leave and its own recount.
+        let leave =
+            factory.member(service_id).membership(MembershipState::Leave).into_raw_sync_state();
+        let mut changes = StateChanges::default();
+        changes.add_state_event(room_id, leave.deserialize().unwrap(), leave);
+        room.store.save_changes_with_guard(&sync_guard, &changes).await.unwrap();
+        assert!(room.refresh_active_service_members_count().await.unwrap());
+        let mut changes = StateChanges::default();
+        changes.add_room(room.clone_info());
+        room.store.save_changes_with_guard(&sync_guard, &changes).await.unwrap();
+        drop(sync_guard);
+
+        // The recount outside the sync ends after the sync: the sync's newer
+        // count stays, in memory and in the store.
+        assert_eq!(recount.await.unwrap(), Some(0));
+        assert_eq!(room.known_active_service_members_count(), Some(0));
+        assert_eq!(room.active_service_members_count(), Some(0));
+        let stored = client
+            .state_store()
+            .get_room_infos(&crate::store::RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].known_active_service_member_count(), Some(0));
+    }
+
+    #[async_test]
+    async fn test_a_user_outside_the_hint_names_the_room_whatever_their_user_id() {
+        let client = logged_in_base_client(None).await;
+        let alice_id = user_id!("@alice:example.org");
+        let agent_id = user_id!("@agent-1:example.org");
+        let room_id = room_id!("!group:example.org");
+        let factory = EventFactory::new().room(room_id);
+        let mut sync_builder = SyncResponseBuilder::new();
+
+        sync_group(
+            &client,
+            &mut sync_builder,
+            room_id,
+            json!({
+                "m.joined_member_count": 3,
+                "m.invited_member_count": 0,
+                "m.heroes": [alice_id, agent_id],
+            }),
+            vec![
+                factory.member(alice_id).display_name("Alice").into_raw_sync_state(),
+                factory.member(agent_id).display_name("Agent").into_raw_sync_state(),
+            ],
+        )
+        .await;
+
+        // Only the room's member hint leaves a user out: no client-side rule on
+        // user IDs does.
+        let room = client.get_room(room_id).unwrap();
+        assert_eq!(
+            room.cached_display_name(),
+            Some(RoomDisplayName::Calculated("Agent, Alice".to_owned()))
+        );
+        assert_eq!(room.heroes().await.len(), 2);
+        assert_eq!(room.active_service_members_count(), None);
     }
 
     #[async_test]

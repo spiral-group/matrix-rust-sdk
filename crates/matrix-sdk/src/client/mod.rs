@@ -15,6 +15,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: a lock keeps this client's key uploads
+// to one at a time (keys_upload_lock); is_silent_event; get_dm_rooms leaves out
+// only the service members known to be active.
+
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
 use std::{
@@ -270,6 +274,12 @@ pub(crate) struct ClientLocks {
     /// Lock making sure we're only doing one key claim request at a time.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) key_claim_lock: Mutex<()>,
+
+    /// Lock making sure we're only doing one key upload at a time, each
+    /// computed from what the previous one left. See
+    /// [`Client::keys_upload`].
+    #[cfg(feature = "e2e-encryption")]
+    pub(crate) keys_upload_lock: Mutex<()>,
 
     /// Handler to ensure that only one members request is running at a time,
     /// given a room.
@@ -669,6 +679,12 @@ impl Client {
 
     pub(crate) fn base_client(&self) -> &BaseClient {
         &self.inner.base_client
+    }
+
+    /// Whether `event` is of one of the event types this client never
+    /// notifies about, see [`ClientBuilder::silent_event_types`].
+    pub fn is_silent_event<T>(&self, event: &Raw<T>) -> bool {
+        self.inner.base_client.is_silent_event(event)
     }
 
     /// The underlying HTTP client.
@@ -2272,8 +2288,12 @@ impl Client {
             match dm_definition {
                 DmRoomDefinition::MatrixSpec => targets_match,
                 DmRoomDefinition::TwoMembers => {
+                    // Only the service members known to be active (from a
+                    // stored member event or the heroes) are left out, so that
+                    // users named in the member hints who were never in the
+                    // room can't make a larger room look like a DM.
                     let service_members_count =
-                        r.service_members().map(|s| s.len()).unwrap_or_default() as u64;
+                        r.known_active_service_members_count().unwrap_or_default();
                     let active_non_service_members =
                         r.active_members_count().saturating_sub(service_members_count);
                     targets_match && active_non_service_members <= 2

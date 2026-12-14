@@ -12,6 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: a room emptied by a cache clear keeps
+// its latest event until a back-pagination refills it, instead of erasing it;
+// a test that the «Not translated» marker is never the latest event; a
+// client's latest event state types
+// (`BaseClient::set_latest_event_state_types`) are latest events, never from
+// a decrypted event; so are a client's latest event message types
+// (`BaseClient::set_latest_event_message_types`) its test takes, decrypted or
+// not, where the SDK takes nothing itself; the current value redacted is
+// erased, even when no scanned redaction names it, and an event scanned after
+// one that erases it no longer keeps it.
+
 use std::{
     collections::HashMap,
     iter::once,
@@ -20,11 +31,21 @@ use std::{
 
 pub use matrix_sdk_base::latest_event::{LatestEventValue, LocalLatestEventValue};
 use matrix_sdk_base::{
-    check_validity_of_replacement_events, deserialized_responses::TimelineEvent,
+    check_validity_of_replacement_events,
+    deserialized_responses::TimelineEvent,
+    // SPIRAL: the client's latest event state and message types.
+    latest_event_state_types::{
+        LatestEventMessageType, LatestEventStateType, is_suitable_message_event,
+        is_suitable_state_event,
+    },
     store::SerializableEventContent,
 };
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedTransactionId, TransactionId, UserId,
+    MilliSecondsSinceUnixEpoch,
+    OwnedEventId,
+    OwnedTransactionId,
+    TransactionId,
+    UserId,
     events::{
         AnyMessageLikeEventContent, AnySyncStateEvent, AnySyncTimelineEvent, SyncStateEvent,
         relation::Replacement,
@@ -35,6 +56,7 @@ use ruma::{
             redaction::RoomRedactionEventContent,
         },
     },
+    serde::Raw, // SPIRAL
 };
 use tracing::{debug, error};
 
@@ -80,6 +102,10 @@ impl Builder {
         // Track the most recent edit for each event.
         let mut latest_edit_for_event: HashMap<OwnedEventId, TimelineEvent> = HashMap::new();
 
+        // SPIRAL: the client's latest event state and message types.
+        let state_types = room_event_cache.latest_event_state_types();
+        let message_types = room_event_cache.latest_event_message_types();
+
         let outcome = room_event_cache
             .rfind_map_event_until_gap_by(max_stored_chunks, |event| {
                 // At least one event lives in-memory: we consider the room is not empty.
@@ -90,13 +116,18 @@ impl Builder {
                     current_event.event_id().as_ref(),
                     own_user_id,
                     power_levels,
+                    &state_types,   // SPIRAL
+                    &message_types, // SPIRAL
                 ) {
                     // Let's continue, event is not suitable.
                     ControlFlow::Continue(FilterContinue {
                         current_value_must_be_erased: erased,
                         edited_event_id,
                     }) => {
-                        current_value_must_be_erased = erased;
+                        // SPIRAL: `|=`, so that an event scanned after the one
+                        // that erases the current value (the redacted value
+                        // itself, older events) doesn't keep it.
+                        current_value_must_be_erased |= erased;
 
                         if let Some(edited_event_id) = edited_event_id {
                             // This is an edit. Store it if we haven't seen an
@@ -157,8 +188,14 @@ impl Builder {
             }
         };
 
-        // When the room has been emptied, we must erase any previous value.
-        if room_has_been_emptied {
+        // When the room has been emptied, the previous value can't be checked
+        // against its events anymore. If a back-pagination can refill the room
+        // (e.g. its cache has been cleared), keep the previous value until it
+        // is recomputed from the refilled room, rather than erasing every
+        // room's latest event in the meantime; `LatestEvent` still erases the
+        // values it mustn't keep (an ignored sender's, a stale invite).
+        // Otherwise, erase it.
+        if room_has_been_emptied && matches!(need_more_events, NeedMoreEvents::No) {
             current_value_must_be_erased = true;
         }
 
@@ -223,6 +260,9 @@ impl Builder {
                             if filter_any_message_like_event_content(
                                 content,
                                 current_event.event_id().as_ref(),
+                                // SPIRAL: local echoes take only what the SDK
+                                // takes.
+                                || false,
                             )
                             .is_break()
                             {
@@ -377,6 +417,9 @@ impl Builder {
                             if filter_any_message_like_event_content(
                                 content,
                                 current_event.event_id().as_ref(),
+                                // SPIRAL: local echoes take only what the SDK
+                                // takes.
+                                || false,
                             )
                             .is_break()
                             {
@@ -710,15 +753,29 @@ fn filter_continue_with_edit(edited_event_id: OwnedEventId) -> ControlFlow<(), F
 /// - `event` is the current event in the collection of events that is scanned.
 /// - `current_value_event_id` is the event ID of the current
 ///   [`LatestEventValue`].
+/// - `state_types` are the client's latest event state types (SPIRAL), see
+///   `BaseClient::set_latest_event_state_types`.
+/// - `message_types` are the client's latest event message types (SPIRAL), see
+///   `BaseClient::set_latest_event_message_types`.
 pub fn filter_timeline_event(
     event: &TimelineEvent,
     current_value_event_id: Option<&OwnedEventId>,
     own_user_id: &UserId,
     power_levels: Option<&RoomPowerLevels>,
+    state_types: &[LatestEventStateType],     // SPIRAL
+    message_types: &[LatestEventMessageType], // SPIRAL
 ) -> ControlFlow<(), FilterContinue> {
+    // SPIRAL: the event as received, for the client's test of a latest event
+    // state type, and whether it was decrypted: a state event can't be
+    // encrypted, so one in a decrypted payload is smuggled and never a latest
+    // event state type's.
+    let raw = event.raw();
+    let state_types: &[LatestEventStateType] =
+        if event.encryption_info().is_some() { &[] } else { state_types };
+
     // Cast the event into an `AnySyncTimelineEvent`. If deserializing fails, we
     // ignore the event.
-    let event = match event.raw().deserialize() {
+    let event = match raw.deserialize() {
         Ok(event) => event,
         Err(error) => {
             error!(
@@ -736,7 +793,27 @@ pub fn filter_timeline_event(
                 Some(any_message_like_event_content) => filter_any_message_like_event_content(
                     any_message_like_event_content,
                     current_value_event_id,
+                    // SPIRAL: an event of one of the client's own message
+                    // types that its test takes, decrypted or not, where the
+                    // SDK takes nothing itself.
+                    || {
+                        is_suitable_message_event(
+                            message_types,
+                            &message_like_event,
+                            raw,
+                            own_user_id,
+                        )
+                    },
                 ),
+
+                // SPIRAL: the current value redacted, as the event cache keeps
+                // it once its redaction arrives or as a sync brings it again:
+                // it must be erased, even when the redaction is not scanned.
+                None if current_value_event_id
+                    .is_some_and(|event_id| **event_id == *message_like_event.event_id()) =>
+                {
+                    filter_continue_with_erasing()
+                }
 
                 // The event has been redacted.
                 None => filter_continue(),
@@ -744,7 +821,8 @@ pub fn filter_timeline_event(
         }
 
         AnySyncTimelineEvent::State(state) => {
-            filter_any_sync_state_event(state, own_user_id, power_levels)
+            // SPIRAL: `raw`, `state_types`.
+            filter_any_sync_state_event(state, raw, own_user_id, power_levels, state_types)
         }
     }
 }
@@ -752,6 +830,7 @@ pub fn filter_timeline_event(
 fn filter_any_message_like_event_content(
     event: AnyMessageLikeEventContent,
     current_value_event_id: Option<&OwnedEventId>,
+    takes_other: impl Fn() -> bool, // SPIRAL
 ) -> ControlFlow<(), FilterContinue> {
     match event {
         // `m.room.message`
@@ -806,6 +885,10 @@ fn filter_any_message_like_event_content(
             filter_continue()
         }
 
+        // SPIRAL: what the SDK doesn't take itself, a client's own message
+        // type may.
+        _ if takes_other() => filter_break(),
+
         // Everything else is considered not suitable.
         _ => filter_continue(),
     }
@@ -813,8 +896,10 @@ fn filter_any_message_like_event_content(
 
 fn filter_any_sync_state_event(
     event: AnySyncStateEvent,
+    raw: &Raw<AnySyncTimelineEvent>, // SPIRAL
     own_user_id: &UserId,
     power_levels: Option<&RoomPowerLevels>,
+    state_types: &[LatestEventStateType], // SPIRAL
 ) -> ControlFlow<(), FilterContinue> {
     match event {
         AnySyncStateEvent::RoomMember(SyncStateEvent::Original(member)) => {
@@ -869,10 +954,17 @@ fn filter_any_sync_state_event(
         // summary even after the sharing session ends.
         AnySyncStateEvent::BeaconInfo(SyncStateEvent::Original(_)) => filter_break(),
 
+        // SPIRAL: a state event of one of the client's latest event state
+        // types, by a sender of the rule about itself, not redacted, that the
+        // client's own test takes.
+        event if is_suitable_state_event(state_types, &event, raw, own_user_id) => filter_break(),
+
         _ => filter_continue(),
     }
 }
 
+// SPIRAL: the `&[]`s the tests below pass to `filter_timeline_event` are no
+// latest event state or message types, upstream's behaviour.
 #[cfg(test)]
 mod filter_tests {
     use std::ops::Not;
@@ -910,7 +1002,7 @@ mod filter_tests {
             };
 
             assert_matches!(
-                filter_timeline_event(&event, None, user_id!("@mnt_io:matrix.org"), None),
+                filter_timeline_event(&event, None, user_id!("@mnt_io:matrix.org"), None, &[], &[]),
                 $expect
             );
         };
@@ -924,6 +1016,385 @@ mod filter_tests {
         );
     }
 
+    /// Spiral: an agent's «Not translated» marker (`com.spiral.tool.skipped`)
+    /// draws a line under a message; it is never the room list's preview.
+    /// A pin: upstream already leaves a custom type out, no Spiral code
+    /// makes this pass.
+    #[test]
+    fn test_spiral_tool_skipped_marker() {
+        let event = matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            ruma::serde::Raw::new(&serde_json::json!({
+                "type": "com.spiral.tool.skipped",
+                "event_id": "$marker",
+                "sender": "@agent-a:matrix.org",
+                "origin_server_ts": 1,
+                "content": {
+                    "m.relates_to": { "rel_type": "m.reference", "event_id": "$ev0" },
+                    "com.spiral.tool.skipped": { "kinds": ["translate"] }
+                }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        );
+
+        assert_matches!(
+            filter_timeline_event(&event, None, user_id!("@mnt_io:matrix.org"), None, &[], &[]),
+            ControlFlow::Continue(_)
+        );
+    }
+
+    /// SPIRAL: a client's latest event state type: `org.example.status`,
+    /// sent by `bot-` users about themselves.
+    fn status_types() -> Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType> {
+        vec![matrix_sdk_base::latest_event_state_types::LatestEventStateType {
+            event_type: "org.example.status".to_owned(),
+            sender_localpart_prefixes: vec!["bot-".to_owned()],
+            accepts: None,
+        }]
+    }
+
+    /// SPIRAL: a state event of `event_type`.
+    fn state_event(
+        event_type: &str,
+        sender: &str,
+        state_key: &str,
+        redacted: bool,
+    ) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
+        let mut event = serde_json::json!({
+            "type": event_type,
+            "event_id": "$state",
+            "sender": sender,
+            "state_key": state_key,
+            "origin_server_ts": 1,
+            "content": { "status": "on" }
+        });
+        if redacted {
+            event["content"] = serde_json::json!({});
+            event["unsigned"] = serde_json::json!({ "redacted_because": {
+                "type": "m.room.redaction",
+                "event_id": "$redaction",
+                "sender": "@owner:matrix.org",
+                "origin_server_ts": 2,
+                "redacts": "$state",
+                "content": { "redacts": "$state" }
+            }});
+        }
+        matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            ruma::serde::Raw::new(&event).unwrap().cast_unchecked(),
+        )
+    }
+
+    /// SPIRAL: whether `event` is a candidate for `@mnt_io:matrix.org` with
+    /// the status types set.
+    fn is_status_candidate(event: &matrix_sdk_base::deserialized_responses::TimelineEvent) -> bool {
+        filter_timeline_event(
+            event,
+            None,
+            user_id!("@mnt_io:matrix.org"),
+            None,
+            &status_types(),
+            &[],
+        )
+        .is_break()
+    }
+
+    /// SPIRAL: a state event of a latest event state type, by a sender of the
+    /// rule about itself, is a candidate.
+    #[test]
+    fn test_latest_event_state_type_of_the_sender_itself() {
+        let bot = "@bot-a:matrix.org";
+        assert!(is_status_candidate(&state_event("org.example.status", bot, bot, false)));
+        // Without the setting, it is not.
+        assert_matches!(
+            filter_timeline_event(
+                &state_event("org.example.status", bot, bot, false),
+                None,
+                user_id!("@mnt_io:matrix.org"),
+                None,
+                &[],
+                &[]
+            ),
+            ControlFlow::Continue(_)
+        );
+    }
+
+    /// SPIRAL: a decrypted payload carrying a `state_key` reads as a state
+    /// event, but a state event can't be encrypted: it is never a candidate,
+    /// though the same event received in the clear is.
+    #[test]
+    fn test_latest_event_state_type_smuggled_in_a_decrypted_event() {
+        use matrix_sdk_base::deserialized_responses::{
+            AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, VerificationState,
+        };
+
+        let bot = "@bot-a:matrix.org";
+        let smuggled = serde_json::json!({
+            "type": "org.example.status",
+            "event_id": "$smuggled",
+            "sender": bot,
+            "state_key": bot,
+            "origin_server_ts": 1,
+            "room_id": "!r0:matrix.org",
+            "content": { "status": "on" }
+        });
+        let decrypted = TimelineEvent::from_decrypted(
+            DecryptedRoomEvent {
+                event: ruma::serde::Raw::new(&smuggled).unwrap().cast_unchecked(),
+                encryption_info: std::sync::Arc::new(EncryptionInfo {
+                    sender: bot.try_into().unwrap(),
+                    sender_device: None,
+                    forwarder: None,
+                    algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                        curve25519_key: "1337".to_owned(),
+                        sender_claimed_keys: Default::default(),
+                        session_id: Some("session".to_owned()),
+                    },
+                    verification_state: VerificationState::Verified,
+                }),
+                unsigned_encryption_info: None,
+            },
+            None,
+        );
+        assert!(!is_status_candidate(&decrypted));
+        let in_the_clear = TimelineEvent::from_plaintext(
+            ruma::serde::Raw::new(&smuggled).unwrap().cast_unchecked(),
+        );
+        assert!(is_status_candidate(&in_the_clear));
+    }
+
+    /// SPIRAL: anyone else's, a redacted one, and another type are not.
+    #[test]
+    fn test_latest_event_state_type_of_anyone_else() {
+        let bot = "@bot-a:matrix.org";
+        // Keyed by someone else than its sender, either way.
+        assert!(!is_status_candidate(&state_event(
+            "org.example.status",
+            "@mallory:matrix.org",
+            bot,
+            false
+        )));
+        assert!(!is_status_candidate(&state_event(
+            "org.example.status",
+            bot,
+            "@bot-b:matrix.org",
+            false
+        )));
+        // A person about themselves.
+        let ann = "@ann:matrix.org";
+        assert!(!is_status_candidate(&state_event("org.example.status", ann, ann, false)));
+        // A sender of the namespace on another server.
+        let stranger = "@bot-a:elsewhere.org";
+        assert!(!is_status_candidate(&state_event(
+            "org.example.status",
+            stranger,
+            stranger,
+            false
+        )));
+        // Redacted: it says nothing, as a redacted message doesn't.
+        assert!(!is_status_candidate(&state_event("org.example.status", bot, bot, true)));
+        // Another custom type.
+        assert!(!is_status_candidate(&state_event("org.example.state", bot, bot, false)));
+    }
+
+    /// SPIRAL: a client's latest event message type: `org.example.move`, when
+    /// it carries a line.
+    fn move_types() -> Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType> {
+        vec![matrix_sdk_base::latest_event_state_types::LatestEventMessageType {
+            event_type: "org.example.move".to_owned(),
+            accepts: Some(std::sync::Arc::new(|raw, _| {
+                raw.get_field::<serde_json::Value>("content")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|content| content.get("line").is_some())
+            })),
+        }]
+    }
+
+    /// SPIRAL: a move of `@ann:matrix.org`, with a line or not.
+    fn move_json(with_line: bool) -> serde_json::Value {
+        let mut event = serde_json::json!({
+            "type": "org.example.move",
+            "event_id": "$move",
+            "sender": "@ann:matrix.org",
+            "origin_server_ts": 1,
+            "room_id": "!r0:matrix.org",
+            "content": { "seq": 1 }
+        });
+        if with_line {
+            event["content"]["line"] = "Ann moved".into();
+        }
+        event
+    }
+
+    /// SPIRAL: whether `event` is a candidate with `message_types` set.
+    fn is_move_candidate(
+        event: &matrix_sdk_base::deserialized_responses::TimelineEvent,
+        message_types: &[matrix_sdk_base::latest_event_state_types::LatestEventMessageType],
+    ) -> bool {
+        filter_timeline_event(event, None, user_id!("@mnt_io:matrix.org"), None, &[], message_types)
+            .is_break()
+    }
+
+    /// SPIRAL: a message-like event of a latest event message type that the
+    /// client's test takes is a candidate; without the setting, or refused by
+    /// the test, it is not.
+    #[test]
+    fn test_latest_event_message_type() {
+        use matrix_sdk_base::deserialized_responses::TimelineEvent;
+
+        let plain = |json: serde_json::Value| {
+            TimelineEvent::from_plaintext(ruma::serde::Raw::new(&json).unwrap().cast_unchecked())
+        };
+        assert!(is_move_candidate(&plain(move_json(true)), &move_types()));
+        assert!(!is_move_candidate(&plain(move_json(true)), &[]));
+        assert!(!is_move_candidate(&plain(move_json(false)), &move_types()));
+        // The setting changes nothing else: a message stays a candidate.
+        let message =
+            EventFactory::new().sender(user_id!("@ann:matrix.org")).text_msg("hello").into_event();
+        assert!(is_move_candidate(&message, &move_types()));
+    }
+
+    /// SPIRAL: a message-like event is normally encrypted, so a decrypted one
+    /// of the types is a candidate too.
+    #[test]
+    fn test_latest_event_message_type_decrypted() {
+        use matrix_sdk_base::deserialized_responses::{
+            AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, VerificationState,
+        };
+
+        let decrypted = |json: serde_json::Value| {
+            TimelineEvent::from_decrypted(
+                DecryptedRoomEvent {
+                    event: ruma::serde::Raw::new(&json).unwrap().cast_unchecked(),
+                    encryption_info: std::sync::Arc::new(EncryptionInfo {
+                        sender: owned_user_id!("@ann:matrix.org"),
+                        sender_device: None,
+                        forwarder: None,
+                        algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                            curve25519_key: "1337".to_owned(),
+                            sender_claimed_keys: Default::default(),
+                            session_id: Some("session".to_owned()),
+                        },
+                        verification_state: VerificationState::Verified,
+                    }),
+                    unsigned_encryption_info: None,
+                },
+                None,
+            )
+        };
+        assert!(is_move_candidate(&decrypted(move_json(true)), &move_types()));
+        assert!(!is_move_candidate(&decrypted(move_json(false)), &move_types()));
+    }
+
+    /// SPIRAL: a redacted event of the types says nothing, and is never a
+    /// candidate, whatever the client's test would say.
+    #[test]
+    fn test_latest_event_message_type_redacted() {
+        let mut redacted = move_json(true);
+        redacted["content"] = serde_json::json!({});
+        redacted["unsigned"] = serde_json::json!({ "redacted_because": {
+            "type": "m.room.redaction",
+            "event_id": "$redaction",
+            "sender": "@ann:matrix.org",
+            "origin_server_ts": 2,
+            "redacts": "$move",
+            "content": { "redacts": "$move" }
+        }});
+        let event = matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            ruma::serde::Raw::new(&redacted).unwrap().cast_unchecked(),
+        );
+        let takes_all = vec![matrix_sdk_base::latest_event_state_types::LatestEventMessageType {
+            event_type: "org.example.move".to_owned(),
+            accepts: None,
+        }];
+        assert!(!is_move_candidate(&event, &takes_all));
+    }
+
+    /// SPIRAL: a listed type the SDK handles itself keeps the SDK's rules:
+    /// listing `m.room.message`, `m.room.redaction` and `m.room.encrypted`,
+    /// taking every event, changes no outcome.
+    #[test]
+    fn test_latest_event_message_types_never_override_the_sdk() {
+        use matrix_sdk_base::{
+            deserialized_responses::TimelineEvent, latest_event_state_types::LatestEventMessageType,
+        };
+
+        let listed: Vec<_> = ["m.room.message", "m.room.redaction", "m.room.encrypted"]
+            .into_iter()
+            .map(|event_type| LatestEventMessageType {
+                event_type: event_type.to_owned(),
+                accepts: None,
+            })
+            .collect();
+        let plain = |json: serde_json::Value| {
+            TimelineEvent::from_plaintext(ruma::serde::Raw::new(&json).unwrap().cast_unchecked())
+        };
+        let head = |event_type: &str, content: serde_json::Value| {
+            serde_json::json!({
+                "type": event_type,
+                "event_id": "$event",
+                "sender": "@ann:matrix.org",
+                "origin_server_ts": 1,
+                "content": content
+            })
+        };
+        let events = [
+            // A verification request.
+            plain(head(
+                "m.room.message",
+                serde_json::json!({
+                    "msgtype": "m.key.verification.request",
+                    "body": "verify",
+                    "from_device": "DEVICE",
+                    "methods": ["m.sas.v1"],
+                    "to": "@mnt_io:matrix.org"
+                }),
+            )),
+            // An edit.
+            plain(head(
+                "m.room.message",
+                serde_json::json!({
+                    "msgtype": "m.text",
+                    "body": "* hi",
+                    "m.new_content": { "msgtype": "m.text", "body": "hi" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$ev0" }
+                }),
+            )),
+            // A redaction, of the current value and of another event.
+            plain(head("m.room.redaction", serde_json::json!({ "redacts": "$current" }))),
+            plain(head("m.room.redaction", serde_json::json!({ "redacts": "$other" }))),
+            // An event this device can't decrypt.
+            plain(head(
+                "m.room.encrypted",
+                serde_json::json!({
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "ciphertext": "AwgA",
+                    "device_id": "DEVICE",
+                    "sender_key": "key",
+                    "session_id": "session"
+                }),
+            )),
+        ];
+        let current = owned_event_id!("$current");
+        for event in &events {
+            let outcome = |message_types| {
+                format!(
+                    "{:?}",
+                    filter_timeline_event(
+                        event,
+                        Some(&current),
+                        user_id!("@mnt_io:matrix.org"),
+                        None,
+                        &[],
+                        message_types
+                    )
+                )
+            };
+            assert_eq!(outcome(&listed), outcome(&[]), "{:?}", event.raw().json().get());
+            assert!(outcome(&listed).starts_with("Continue"));
+        }
+    }
+
     #[test]
     fn test_room_message_replacement() {
         let user_id = user_id!("@mnt_io:matrix.org");
@@ -934,7 +1405,7 @@ mod filter_tests {
             .edit(event_id, RoomMessageEventContent::text_plain("hello").into())
             .into_event();
 
-        assert_matches!(filter_timeline_event(&event, None, user_id, None), ControlFlow::Continue(FilterContinue { current_value_must_be_erased, edited_event_id }) => {
+        assert_matches!(filter_timeline_event(&event, None, user_id, None, &[], &[]), ControlFlow::Continue(FilterContinue { current_value_must_be_erased, edited_event_id }) => {
                     assert!(current_value_must_be_erased.not());
                     assert_eq!(edited_event_id, Some(event_id.to_owned()));
                 }
@@ -954,7 +1425,7 @@ mod filter_tests {
             let current_value_event_id = None;
 
             assert_matches!(
-                filter_timeline_event(&event, current_value_event_id, user_id, None),
+                filter_timeline_event(&event, current_value_event_id, user_id, None, &[], &[]),
                 ControlFlow::Continue(FilterContinue { current_value_must_be_erased, edited_event_id }) => {
                     assert!(current_value_must_be_erased.not());
                     assert!(edited_event_id.is_none());
@@ -968,7 +1439,7 @@ mod filter_tests {
             let current_value_event_id = Some(owned_event_id!("$ev1"));
 
             assert_matches!(
-                filter_timeline_event(&event, current_value_event_id.as_ref(), user_id, None),
+                filter_timeline_event(&event, current_value_event_id.as_ref(), user_id, None, &[], &[]),
                 ControlFlow::Continue(FilterContinue { current_value_must_be_erased, edited_event_id }) => {
                     assert!(current_value_must_be_erased.not());
                     assert!(edited_event_id.is_none());
@@ -982,7 +1453,7 @@ mod filter_tests {
             let current_value_event_id = Some(event_id.to_owned());
 
             assert_matches!(
-                filter_timeline_event(&event, current_value_event_id.as_ref(), user_id, None),
+                filter_timeline_event(&event, current_value_event_id.as_ref(), user_id, None, &[], &[]),
                 ControlFlow::Continue(FilterContinue { current_value_must_be_erased, edited_event_id }) => {
                     assert!(current_value_must_be_erased);
                     assert!(edited_event_id.is_none());
@@ -1148,7 +1619,7 @@ mod filter_tests {
             room_power_levels.invite = 10.into();
             room_power_levels.kick = 10.into();
             assert!(
-                filter_timeline_event(&event, None, user_id, Some(&room_power_levels))
+                filter_timeline_event(&event, None, user_id, Some(&room_power_levels), &[], &[])
                     .is_continue(),
                 "cannot accept, cannot decline",
             );
@@ -1159,7 +1630,8 @@ mod filter_tests {
             room_power_levels.invite = 0.into();
             room_power_levels.kick = 10.into();
             assert!(
-                filter_timeline_event(&event, None, user_id, Some(&room_power_levels)).is_break(),
+                filter_timeline_event(&event, None, user_id, Some(&room_power_levels), &[], &[])
+                    .is_break(),
                 "can accept, cannot decline",
             );
         }
@@ -1169,7 +1641,8 @@ mod filter_tests {
             room_power_levels.invite = 10.into();
             room_power_levels.kick = 0.into();
             assert!(
-                filter_timeline_event(&event, None, user_id, Some(&room_power_levels)).is_break(),
+                filter_timeline_event(&event, None, user_id, Some(&room_power_levels), &[], &[])
+                    .is_break(),
                 "cannot accept, can decline",
             );
         }
@@ -1179,7 +1652,8 @@ mod filter_tests {
             room_power_levels.invite = 0.into();
             room_power_levels.kick = 0.into();
             assert!(
-                filter_timeline_event(&event, None, user_id, Some(&room_power_levels)).is_break(),
+                filter_timeline_event(&event, None, user_id, Some(&room_power_levels), &[], &[])
+                    .is_break(),
                 "can accept, can decline",
             );
         }
@@ -1195,7 +1669,7 @@ mod filter_tests {
             room_power_levels.kick = 0.into();
 
             assert!(
-                filter_timeline_event(&event, None, user_id, Some(&room_power_levels))
+                filter_timeline_event(&event, None, user_id, Some(&room_power_levels), &[], &[])
                     .is_continue(),
                 "cannot accept, can decline, at least same user levels",
             );
@@ -1751,7 +2225,7 @@ mod builder_tests {
 
     use super::{
         super::RemoteLatestEventValue, BufferOfValuesForLocalEvents, Builder, LatestEventValue,
-        MAX_STORED_CHUNKS_TO_SCAN, RoomEventCache, RoomSendQueueUpdate,
+        MAX_STORED_CHUNKS_TO_SCAN, NeedMoreEvents, RoomEventCache, RoomSendQueueUpdate,
     };
     use crate::{
         Client, Error,
@@ -1975,6 +2449,454 @@ mod builder_tests {
             .0,
             None
         );
+    }
+
+    /// SPIRAL: `org.example.status` of `bot-` users about themselves; the
+    /// client's test refuses a status that says it is the same as before.
+    fn status_types() -> Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType> {
+        vec![matrix_sdk_base::latest_event_state_types::LatestEventStateType {
+            event_type: "org.example.status".to_owned(),
+            sender_localpart_prefixes: vec!["bot-".to_owned()],
+            accepts: Some(Arc::new(|raw, _| {
+                raw.get_field::<serde_json::Value>("content").ok().flatten()
+                    != Some(json!({ "status": "same" }))
+            })),
+        }]
+    }
+
+    /// SPIRAL: a status of `@bot-a:matrix.org` at `ts`, redacted or not.
+    fn status_event(
+        event_id: &str,
+        ts: u64,
+        status: &str,
+        redacted: bool,
+    ) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
+        let bot = "@bot-a:matrix.org";
+        let mut event = json!({
+            "type": "org.example.status",
+            "event_id": event_id,
+            "sender": bot,
+            "state_key": bot,
+            "origin_server_ts": ts,
+            "room_id": "!r0",
+            "content": { "status": status }
+        });
+        if redacted {
+            event["content"] = json!({});
+            event["unsigned"] = json!({ "redacted_because": {
+                "type": "m.room.redaction",
+                "event_id": "$redaction",
+                "sender": "@mnt_io:matrix.org",
+                "origin_server_ts": ts + 1,
+                "redacts": event_id,
+                "content": { "redacts": event_id }
+            }});
+        }
+        matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            Raw::new(&event).unwrap().cast_unchecked(),
+        )
+    }
+
+    /// SPIRAL: a message of `@mnt_io:matrix.org` at `ts`.
+    fn message_event(
+        event_id: &str,
+        ts: u64,
+    ) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
+        EventFactory::new()
+            .sender(user_id!("@mnt_io:matrix.org"))
+            .room(room_id!("!r0"))
+            .text_msg("hello")
+            .event_id(EventId::parse(event_id).unwrap())
+            .server_ts(ts)
+            .into()
+    }
+
+    /// SPIRAL: the latest event of a room holding `events`, oldest first, for
+    /// a client with `state_types`: its event ID and timestamp, which order
+    /// the room list.
+    async fn latest_of(
+        events: Vec<matrix_sdk_base::deserialized_responses::TimelineEvent>,
+        state_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType>,
+    ) -> (String, u64) {
+        latest_with(events, state_types, Vec::new()).await
+    }
+
+    /// SPIRAL: [`latest_of`], with the client's latest event message types
+    /// too.
+    async fn latest_with(
+        events: Vec<matrix_sdk_base::deserialized_responses::TimelineEvent>,
+        state_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType>,
+        message_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType>,
+    ) -> (String, u64) {
+        let room_id = room_id!("!r0");
+        let event_cache_store = MemoryStore::new();
+        event_cache_store
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: ChunkIdentifier::new(0),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(0), 0),
+                        items: events,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        let client = MockClientBuilder::new(None)
+            .on_builder(move |builder| {
+                builder
+                    .store_config(
+                        StoreConfig::new(CrossProcessLockConfig::MultiProcess {
+                            holder_name: "foo".to_owned(),
+                        })
+                        .event_cache_store(event_cache_store),
+                    )
+                    .latest_event_state_types(state_types)
+                    .latest_event_message_types(message_types)
+            })
+            .build()
+            .await;
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let event_cache = client.event_cache().unwrap();
+        let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
+
+        let value = Builder::new_remote(
+            &room_event_cache,
+            LatestEventValue::None,
+            user_id!("@mnt_io:matrix.org"),
+            None,
+            MAX_STORED_CHUNKS_TO_SCAN,
+        )
+        .await
+        .0;
+        assert_matches!(value, Some(LatestEventValue::Remote(event)) => {
+            (
+                event.event_id().unwrap().to_string(),
+                event.raw().get_field::<u64>("origin_server_ts").unwrap().unwrap(),
+            )
+        })
+    }
+
+    /// SPIRAL: with the client's latest event state types set, a newer state
+    /// event of one by a sender of the rule about itself is the latest event;
+    /// without them, the message before it is.
+    #[async_test]
+    async fn test_remote_with_a_latest_event_state_type() {
+        let events = || vec![message_event("$ev0", 1), status_event("$status", 2, "on", false)];
+        assert_eq!(latest_of(events(), status_types()).await, ("$status".to_owned(), 2));
+        assert_eq!(latest_of(events(), Vec::new()).await, ("$ev0".to_owned(), 1));
+    }
+
+    /// SPIRAL: a newer message beats an older state event of the types.
+    #[async_test]
+    async fn test_remote_a_newer_message_beats_a_latest_event_state_type() {
+        let events = vec![status_event("$status", 1, "on", false), message_event("$ev0", 2)];
+        assert_eq!(latest_of(events, status_types()).await, ("$ev0".to_owned(), 2));
+    }
+
+    /// SPIRAL: a state event of the types the client's test refuses (here, one
+    /// saying nothing changed, as a republish does) is not the latest event:
+    /// the room keeps the message before it, and its time, so its place in the
+    /// room list.
+    #[async_test]
+    async fn test_remote_a_latest_event_state_type_the_client_refuses() {
+        let events = vec![
+            status_event("$on", 1, "on", false),
+            message_event("$ev0", 2),
+            status_event("$same", 3, "same", false),
+        ];
+        assert_eq!(latest_of(events, status_types()).await, ("$ev0".to_owned(), 2));
+        // Nothing else before it: the older one it took is the latest event.
+        let events =
+            vec![status_event("$on", 1, "on", false), status_event("$same", 3, "same", false)];
+        assert_eq!(latest_of(events, status_types()).await, ("$on".to_owned(), 1));
+    }
+
+    /// SPIRAL: a redacted state event of the types, as the event cache keeps
+    /// it once its redaction arrives, gives the latest event back to the
+    /// message before it.
+    #[async_test]
+    async fn test_remote_a_redacted_latest_event_state_type_falls_back() {
+        let events = vec![message_event("$ev0", 1), status_event("$status", 2, "on", true)];
+        assert_eq!(latest_of(events, status_types()).await, ("$ev0".to_owned(), 1));
+    }
+
+    /// SPIRAL: `org.example.move`, taken when it carries a line.
+    fn move_types() -> Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType> {
+        vec![matrix_sdk_base::latest_event_state_types::LatestEventMessageType {
+            event_type: "org.example.move".to_owned(),
+            accepts: Some(Arc::new(|raw, _| {
+                raw.get_field::<serde_json::Value>("content")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|content| content.get("line").is_some())
+            })),
+        }]
+    }
+
+    /// SPIRAL: the JSON of a move of `@ann:matrix.org` at `ts`, with a line
+    /// or not, redacted or not.
+    fn move_json(event_id: &str, ts: u64, with_line: bool, redacted: bool) -> serde_json::Value {
+        let mut event = json!({
+            "type": "org.example.move",
+            "event_id": event_id,
+            "sender": "@ann:matrix.org",
+            "origin_server_ts": ts,
+            "room_id": "!r0",
+            "content": { "seq": 1 }
+        });
+        if with_line {
+            event["content"]["line"] = "Ann moved".into();
+        }
+        if redacted {
+            event["content"] = json!({});
+            event["unsigned"] = json!({ "redacted_because": {
+                "type": "m.room.redaction",
+                "event_id": "$redaction",
+                "sender": "@ann:matrix.org",
+                "origin_server_ts": ts + 1,
+                "redacts": event_id,
+                "content": { "redacts": event_id }
+            }});
+        }
+        event
+    }
+
+    /// SPIRAL: a move in the clear.
+    fn move_event(
+        event_id: &str,
+        ts: u64,
+        with_line: bool,
+        redacted: bool,
+    ) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
+        matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            Raw::new(&move_json(event_id, ts, with_line, redacted)).unwrap().cast_unchecked(),
+        )
+    }
+
+    /// SPIRAL: with the client's latest event message types set, a newer
+    /// move is the latest event, so its time orders the room list; without
+    /// them, the message before it is.
+    #[async_test]
+    async fn test_remote_a_newer_latest_event_message_type_beats_a_message() {
+        let events = || vec![message_event("$ev0", 1), move_event("$move", 2, true, false)];
+        assert_eq!(latest_with(events(), Vec::new(), move_types()).await, ("$move".to_owned(), 2));
+        assert_eq!(latest_with(events(), Vec::new(), Vec::new()).await, ("$ev0".to_owned(), 1));
+    }
+
+    /// SPIRAL: a newer message beats an older move.
+    #[async_test]
+    async fn test_remote_a_newer_message_beats_a_latest_event_message_type() {
+        let events = vec![move_event("$move", 1, true, false), message_event("$ev0", 2)];
+        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$ev0".to_owned(), 2));
+    }
+
+    /// SPIRAL: a move the client's test refuses (here, one with no line) is no
+    /// latest event: the room keeps the event before it, a move included.
+    #[async_test]
+    async fn test_remote_a_latest_event_message_type_the_client_refuses() {
+        let events = vec![message_event("$ev0", 1), move_event("$bare", 2, false, false)];
+        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$ev0".to_owned(), 1));
+        let events = vec![
+            message_event("$ev0", 1),
+            move_event("$move", 2, true, false),
+            move_event("$bare", 3, false, false),
+        ];
+        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$move".to_owned(), 2));
+    }
+
+    /// SPIRAL: a redacted move, as the event cache keeps it once its
+    /// redaction arrives, gives the latest event back to the one before it.
+    #[async_test]
+    async fn test_remote_a_redacted_latest_event_message_type_falls_back() {
+        let events = vec![
+            message_event("$ev0", 1),
+            move_event("$move", 2, true, false),
+            move_event("$lost", 3, true, true),
+        ];
+        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$move".to_owned(), 2));
+    }
+
+    /// SPIRAL: the value a room with `events`, oldest first, computes from
+    /// `current`, for a client with `message_types`.
+    async fn computed(
+        events: Vec<matrix_sdk_base::deserialized_responses::TimelineEvent>,
+        message_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType>,
+        current: LatestEventValue,
+    ) -> Option<LatestEventValue> {
+        let room_id = room_id!("!r0");
+        let event_cache_store = MemoryStore::new();
+        event_cache_store
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: ChunkIdentifier::new(0),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(0), 0),
+                        items: events,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        let client = MockClientBuilder::new(None)
+            .on_builder(move |builder| {
+                builder
+                    .store_config(
+                        StoreConfig::new(CrossProcessLockConfig::MultiProcess {
+                            holder_name: "foo".to_owned(),
+                        })
+                        .event_cache_store(event_cache_store),
+                    )
+                    .latest_event_message_types(message_types)
+            })
+            .build()
+            .await;
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let event_cache = client.event_cache().unwrap();
+        let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
+
+        Builder::new_remote(
+            &room_event_cache,
+            current,
+            user_id!("@mnt_io:matrix.org"),
+            None,
+            MAX_STORED_CHUNKS_TO_SCAN,
+        )
+        .await
+        .0
+    }
+
+    /// SPIRAL: the redaction of `$move`.
+    fn move_redaction(ts: u64) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
+        matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            Raw::new(&json!({
+                "type": "m.room.redaction",
+                "event_id": "$redaction",
+                "sender": "@ann:matrix.org",
+                "origin_server_ts": ts,
+                "room_id": "!r0",
+                "redacts": "$move",
+                "content": { "redacts": "$move" }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        )
+    }
+
+    /// SPIRAL: the room's only candidate is the current value, and it is
+    /// redacted live: the cache holds its redacted copy and the redaction,
+    /// newest last. The value is erased, so the room shows no line, though
+    /// the redacted copy is scanned after the redaction.
+    #[async_test]
+    async fn test_remote_the_only_candidate_redacted_live_is_erased() {
+        let current = LatestEventValue::Remote(move_event("$move", 2, true, false));
+        let events = vec![move_event("$move", 2, true, true), move_redaction(3)];
+        assert_matches!(
+            computed(events, move_types(), current).await,
+            Some(LatestEventValue::None)
+        );
+        // An older event that is no candidate, scanned last, doesn't keep it.
+        let current = LatestEventValue::Remote(move_event("$move", 2, true, false));
+        let events = vec![
+            move_event("$bare", 1, false, false),
+            move_event("$move", 2, true, true),
+            move_redaction(3),
+        ];
+        assert_matches!(
+            computed(events, move_types(), current).await,
+            Some(LatestEventValue::None)
+        );
+    }
+
+    /// SPIRAL: the same, when a sync brings the value already redacted and
+    /// its redaction is not in the room's events.
+    #[async_test]
+    async fn test_remote_the_only_candidate_met_redacted_is_erased() {
+        let current = LatestEventValue::Remote(move_event("$move", 2, true, false));
+        let events = vec![move_event("$move", 2, true, true)];
+        assert_matches!(
+            computed(events, move_types(), current).await,
+            Some(LatestEventValue::None)
+        );
+        // Another event redacted keeps the value.
+        let current = LatestEventValue::Remote(move_event("$move", 2, true, false));
+        let events = vec![move_event("$move", 2, true, false), move_event("$lost", 3, true, true)];
+        assert_matches!(computed(events, move_types(), current).await, Some(LatestEventValue::Remote(event)) => {
+            assert_eq!(event.event_id().unwrap(), "$move");
+        });
+    }
+
+    /// SPIRAL: an `m.room.message` replacing a move, from the move's sender,
+    /// is no valid edit of it: the move stays the value, as it was sent.
+    #[async_test]
+    async fn test_remote_a_message_replacing_a_move_leaves_the_move() {
+        let edit = matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            Raw::new(&json!({
+                "type": "m.room.message",
+                "event_id": "$edit",
+                "sender": "@ann:matrix.org",
+                "origin_server_ts": 3,
+                "room_id": "!r0",
+                "content": {
+                    "msgtype": "m.text",
+                    "body": "* hijacked",
+                    "m.new_content": { "msgtype": "m.text", "body": "hijacked" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$move" }
+                }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        );
+        let events = vec![message_event("$ev0", 1), move_event("$move", 2, true, false), edit];
+        let value = computed(events, move_types(), LatestEventValue::None).await;
+        assert_matches!(value, Some(LatestEventValue::Remote(event)) => {
+            assert_eq!(event.event_id().unwrap(), "$move");
+            assert_eq!(
+                event.raw().get_field::<serde_json::Value>("content").unwrap().unwrap()["line"],
+                "Ann moved"
+            );
+        });
+    }
+
+    /// SPIRAL: a decrypted move is the latest event too.
+    #[async_test]
+    async fn test_remote_a_decrypted_latest_event_message_type() {
+        use matrix_sdk_base::deserialized_responses::{
+            AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, VerificationState,
+        };
+
+        let decrypted = TimelineEvent::from_decrypted(
+            DecryptedRoomEvent {
+                event: Raw::new(&move_json("$move", 2, true, false)).unwrap().cast_unchecked(),
+                encryption_info: Arc::new(EncryptionInfo {
+                    sender: user_id!("@ann:matrix.org").to_owned(),
+                    sender_device: None,
+                    forwarder: None,
+                    algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                        curve25519_key: "1337".to_owned(),
+                        sender_claimed_keys: Default::default(),
+                        session_id: Some("session".to_owned()),
+                    },
+                    verification_state: VerificationState::Verified,
+                }),
+                unsigned_encryption_info: None,
+            },
+            None,
+        );
+        let events = vec![message_event("$ev0", 1), decrypted];
+        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$move".to_owned(), 2));
     }
 
     #[async_test]
@@ -2300,7 +3222,8 @@ mod builder_tests {
         // Now, let's clear all rooms.
         event_cache.clear_all_rooms().await.unwrap();
 
-        // The latest event has been erased!
+        // The latest event is kept, and more events are needed: a
+        // back-pagination refills the room before it's recomputed.
         assert_matches!(
             Builder::new_remote(
                 &room_event_cache,
@@ -2309,9 +3232,8 @@ mod builder_tests {
                 None,
                 MAX_STORED_CHUNKS_TO_SCAN
             )
-            .await
-            .0,
-            Some(LatestEventValue::None)
+            .await,
+            (None, NeedMoreEvents::Yes)
         );
     }
 

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Modified by the Spiral authors, 2026: StateChanges::forget_member.
+// Modified by the Spiral authors, 2026: StateChanges::forget_member; the
+// client's silent event types and latest event state and message types.
 
 //! The state store holds the overall state for rooms, users and their
 //! profiles and their timelines. It is an overall cache for faster access
@@ -199,6 +200,18 @@ pub(crate) struct BaseStateStore {
     /// Which rooms have already logged a log line about missing room info, in
     /// the context of response processors?
     pub(crate) already_logged_missing_room: Arc<SyncMutex<HashSet<OwnedRoomId>>>,
+
+    /// The event types that never get push actions, see
+    /// [`crate::BaseClient::set_silent_event_types`].
+    pub(crate) silent_event_types: crate::silent_event_types::SilentEventTypes,
+
+    /// SPIRAL: the state event types taken as a room's latest event, see
+    /// [`crate::BaseClient::set_latest_event_state_types`].
+    pub(crate) latest_event_state_types: crate::latest_event_state_types::LatestEventStateTypes,
+
+    /// SPIRAL: the message-like event types taken as a room's latest event,
+    /// see [`crate::BaseClient::set_latest_event_message_types`].
+    pub(crate) latest_event_message_types: crate::latest_event_state_types::LatestEventMessageTypes,
 }
 
 impl BaseStateStore {
@@ -224,6 +237,9 @@ impl BaseStateStore {
             sync_token: Default::default(),
             rooms: Arc::new(StdRwLock::new(ObservableMap::new())),
             already_logged_missing_room: Default::default(),
+            silent_event_types: Default::default(),
+            latest_event_state_types: Default::default(),
+            latest_event_message_types: Default::default(),
         }
     }
 

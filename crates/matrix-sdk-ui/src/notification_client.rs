@@ -12,6 +12,10 @@
 // See the License for that specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: an event of a silent type
+// (`ClientBuilder::silent_event_types`) is filtered out, whatever push actions
+// it has; Room::update_active_service_members returns the count.
+
 use std::{
     collections::BTreeMap,
     ops::Deref,
@@ -813,6 +817,15 @@ impl NotificationClient {
         raw_event: RawNotificationEvent,
         state_events: Vec<Raw<AnyStateEvent>>,
     ) -> Result<NotificationStatus, Error> {
+        // A silent type (`ClientBuilder::silent_event_types`) is never a
+        // notification, even when its push actions are unknown or came from
+        // elsewhere. An invite is a member event, never one of them.
+        if let RawNotificationEvent::Timeline(event) = &raw_event
+            && self.client.is_silent_event(event)
+        {
+            return Ok(NotificationStatus::EventFilteredOut);
+        }
+
         if let Some(actions) = push_actions
             && !actions.iter().any(|a| a.should_notify())
         {
@@ -1246,7 +1259,7 @@ impl NotificationItem {
             .collect_vec();
 
         let active_service_members_count =
-            room.update_active_service_members().await?.unwrap_or_default().len() as u64;
+            room.update_active_service_members().await?.unwrap_or_default();
 
         let item = NotificationItem {
             event,
@@ -1471,6 +1484,56 @@ mod tests {
                 // Success - redacted event was properly detected
             }
             other => panic!("Expected EventRedacted, got {:?}", other),
+        }
+    }
+
+    /// A silent type — here Spiral's «Not translated» marker — never becomes
+    /// a notification: not when a room rule («All messages») said notify, and
+    /// not when the push actions couldn't be computed. The notification
+    /// client runs on an in-memory copy of the client
+    /// (`MultipleProcesses`), so this also shows the copy keeps the types.
+    #[async_test]
+    async fn test_spiral_tool_skipped_marker_is_filtered_out() {
+        use ruma::push::Action;
+
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| {
+                builder.silent_event_types(vec!["com.spiral.tool.skipped".to_owned()])
+            })
+            .build()
+            .await;
+        let room_id = room_id!("!a:b.c");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let notification_client =
+            NotificationClient::new(client.clone(), NotificationProcessSetup::MultipleProcesses)
+                .await
+                .expect("Could not create a notification client");
+
+        let marker = || {
+            RawNotificationEvent::Timeline(
+                ruma::serde::Raw::new(&serde_json::json!({
+                    "type": "com.spiral.tool.skipped",
+                    "event_id": "$marker:b.c",
+                    "sender": "@agent-a:b.c",
+                    "origin_server_ts": 1,
+                    "content": {
+                        "m.relates_to": { "rel_type": "m.reference", "event_id": "$msg:b.c" },
+                        "com.spiral.tool.skipped": { "kinds": ["translate"] }
+                    }
+                }))
+                .unwrap()
+                .cast_unchecked(),
+            )
+        };
+
+        for push_actions in [Some(&[Action::Notify][..]), None] {
+            let status = notification_client
+                .compute_status(&room, push_actions, marker(), Vec::new())
+                .await
+                .expect("a status");
+            assert_let!(NotificationStatus::EventFilteredOut = status);
         }
     }
 }

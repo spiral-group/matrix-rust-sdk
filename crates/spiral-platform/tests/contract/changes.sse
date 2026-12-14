@@ -1,0 +1,24 @@
+: Written by matrix-agent-platform src/api/routes/sync.rs `contract_fixture`:
+: the frames GET /api/v1/sync sends, one change of every kind as
+: `domain::sync::view` fills it for a reader, through the route's own
+: `frame` and keep-alive. Do not edit: rewrite it with
+: SPIRAL_WRITE_CONTRACT_FIXTURE=1 cargo test --lib contract_fixture
+
+event: ready
+id: 8123-0
+data: {"position":"8123-0","fresh":false}
+
+:
+
+event: changes
+id: 8125-4417
+data: {"position":"8125-4417","changes":[{"kind":"feed.post_published","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","author":"@bob:spiral.md"},{"kind":"feed.post_state","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","state":"held"},{"kind":"feed.post_updated","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01"},{"kind":"feed.counts","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","likes":3,"comments":1,"shares":0},{"kind":"feed.comment_added","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","comment":"01933f2b-0000-7000-8000-000000000001","parent":"01933f2b-0000-7000-8000-000000000002"},{"kind":"feed.comment_removed","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","comment":"01933f2b-0000-7000-8000-000000000001"},{"kind":"feed.viewer_like","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01","liked":true},{"kind":"feed.hidden","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01"},{"kind":"feed.unhidden","post":"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01"},{"kind":"feed.blocks"},{"kind":"feed.activity"},{"kind":"feed.notice"}]}
+
+event: changes
+id: 8126-4431
+data: {"position":"8126-4431","changes":[{"kind":"agent.updated","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f","space":"5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"},{"kind":"agent.config","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"},{"kind":"space.updated","space":"5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"},{"kind":"agent.rooms","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f","room":"!abc:spiral.md"},{"kind":"agent.tools","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f","room":"!abc:spiral.md"},{"kind":"agent.activity","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"},{"kind":"agent.usage","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"},{"kind":"agent.blocks","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"},{"kind":"agent.outreach","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"},{"kind":"approval.changed","approval":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091"},{"kind":"verification.changed","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f","verification":"3c4d5e6f-7081-4923-8b4c-5d6e7f8091a2"},{"kind":"notification.visitor","message":"4d5e6f70-8192-4a34-9c5d-6e7f8091a2b3"},{"kind":"notification.seen"},{"kind":"profile.public","agent":"7d0f5c2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"}]}
+
+event: limited
+id: 8200-0
+data: {"position":"8200-0"}
+

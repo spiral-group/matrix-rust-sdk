@@ -1,4 +1,7 @@
-use std::{assert_matches, ops::Not};
+// Modified by the Spiral authors, 2026: the DM rules leave out only the service
+// members known to be active.
+
+use std::{assert_matches, collections::BTreeSet, ops::Not};
 
 use js_int::uint;
 use matrix_sdk::{
@@ -788,4 +791,186 @@ async fn test_is_dm_using_at_most_two_members_definition() {
     let room =
         server.sync_room(&client, JoinedRoomBuilder::default().set_joined_members_count(3)).await;
     assert!(!room.compute_is_dm().await.unwrap());
+}
+
+#[async_test]
+async fn test_is_dm_does_not_subtract_hinted_users_without_a_member_event() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|b| b.dm_room_definition(DmRoomDefinition::TwoMembers))
+        .build()
+        .await;
+    let user_id = client.user_id().unwrap().to_owned();
+    let alice = User::Alice;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().default_room();
+
+    let direct_data = EventFactory::new()
+        .direct()
+        .add_user(alice, room_id)
+        .into_raw::<AnyGlobalAccountDataEvent>();
+    server
+        .mock_sync()
+        .ok_and_run(&client, |response| {
+            response.add_global_account_data(direct_data);
+        })
+        .await;
+
+    // A room of five people that started with a direct invite, whose hint
+    // names three users who never were in the room.
+    let made_up = BTreeSet::from([
+        user_id!("@made-up-1:example.org").to_owned(),
+        user_id!("@made-up-2:example.org").to_owned(),
+        user_id!("@made-up-3:example.org").to_owned(),
+    ]);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::default()
+                .set_joined_members_count(5)
+                .add_state_event(f.member(&user_id).into_raw_sync_state())
+                .add_state_event(f.member(alice).into_raw_sync_state())
+                .add_state_event(f.member_hints(made_up).sender(alice).into_raw_sync_state()),
+        )
+        .await;
+
+    // The display count keeps counting hinted users whose member event isn't
+    // stored, but no DM rule subtracts them.
+    assert_eq!(room.active_service_members_count(), Some(3));
+    assert_eq!(room.known_active_service_members_count(), Some(0));
+    assert!(!room.is_dm());
+    assert!(!room.compute_is_dm().await.unwrap());
+    assert!(!room.is_dm());
+    assert!(client.get_dm_room(alice.into()).is_none());
+}
+
+#[async_test]
+async fn test_is_dm_subtracts_a_hinted_hero_without_a_member_event() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|b| b.dm_room_definition(DmRoomDefinition::TwoMembers))
+        .build()
+        .await;
+    let user_id = client.user_id().unwrap().to_owned();
+    let alice = User::Alice;
+    let service_member = User::Carol;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().default_room();
+
+    let direct_data = EventFactory::new()
+        .direct()
+        .add_user(alice, room_id)
+        .into_raw::<AnyGlobalAccountDataEvent>();
+    server
+        .mock_sync()
+        .ok_and_run(&client, |response| {
+            response.add_global_account_data(direct_data);
+        })
+        .await;
+
+    // We, Alice and a quiet service member named by the hint: with lazy-loaded
+    // members, its member event isn't stored, but the server names it among
+    // the room's heroes.
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::default()
+                .set_room_summary(json!({
+                    "m.joined_member_count": 3,
+                    "m.invited_member_count": 0,
+                    "m.heroes": [alice.as_str(), service_member.as_str()],
+                }))
+                .add_state_event(f.member(&user_id).into_raw_sync_state())
+                .add_state_event(f.member(alice).into_raw_sync_state())
+                .add_state_event(
+                    f.member_hints(BTreeSet::from([
+                        service_member.into(),
+                        user_id!("@made-up:example.org").to_owned(),
+                    ]))
+                    .sender(alice)
+                    .into_raw_sync_state(),
+                ),
+        )
+        .await;
+
+    assert_eq!(room.active_service_members_count(), Some(2));
+    assert_eq!(room.known_active_service_members_count(), Some(1));
+    assert!(room.is_dm());
+    assert!(room.compute_is_dm().await.unwrap());
+    assert!(client.get_dm_room(alice.into()).is_some());
+}
+
+#[async_test]
+async fn test_is_dm_subtracts_joined_hinted_users() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|b| b.dm_room_definition(DmRoomDefinition::TwoMembers))
+        .build()
+        .await;
+    let user_id = client.user_id().unwrap().to_owned();
+    let alice = User::Alice;
+    let service_member = User::Carol;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().default_room();
+
+    let direct_data = EventFactory::new()
+        .direct()
+        .add_user(alice, room_id)
+        .into_raw::<AnyGlobalAccountDataEvent>();
+    server
+        .mock_sync()
+        .ok_and_run(&client, |response| {
+            response.add_global_account_data(direct_data);
+        })
+        .await;
+
+    // We, Alice and a joined service member named by the hint.
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::default()
+                .set_joined_members_count(3)
+                .add_state_event(f.member(&user_id).into_raw_sync_state())
+                .add_state_event(f.member(alice).into_raw_sync_state())
+                .add_state_event(f.member(service_member).into_raw_sync_state())
+                .add_state_event(
+                    f.member_hints(BTreeSet::from([service_member.into()]))
+                        .sender(alice)
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+
+    assert_eq!(room.active_service_members_count(), Some(1));
+    assert_eq!(room.known_active_service_members_count(), Some(1));
+    assert!(room.is_dm());
+    assert!(room.compute_is_dm().await.unwrap());
+    assert_eq!(
+        client.get_dm_room(alice.into()).map(|room| room.room_id().to_owned()),
+        Some(room_id.into())
+    );
+
+    // A second service member is invited: still a DM.
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::default()
+                .set_room_summary(
+                    json!({ "m.joined_member_count": 3, "m.invited_member_count": 1 }),
+                )
+                .add_state_event(f.member(alice).invited(User::Ella).into_raw_sync_state())
+                .add_state_event(
+                    f.member_hints(BTreeSet::from([service_member.into(), User::Ella.into()]))
+                        .sender(alice)
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+    assert_eq!(room.known_active_service_members_count(), Some(2));
+    assert!(room.is_dm());
+    assert!(room.compute_is_dm().await.unwrap());
+    assert!(client.get_dm_room(alice.into()).is_some());
 }

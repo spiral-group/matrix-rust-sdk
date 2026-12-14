@@ -1,5 +1,6 @@
-# Modified by the Spiral authors, 2026: the experimental-matrixrtc feature, and
-# wiremock for tests.
+# Modified by the Spiral authors, 2026: the experimental-matrixrtc feature,
+# wiremock for tests, spiral-platform, spiral-app-state,
+# spiral-app-artifact and spiral-json.
 [package]
 name = "matrix-sdk-ffi"
 version = "0.19.1"
@@ -118,6 +119,9 @@ sentry = { workspace = true, optional = true, features = [
   "sentry-debug-images",
 ] }
 sentry-tracing = { workspace = true, optional = true }
+spiral-app-artifact = { path = "../../crates/spiral-app-artifact" }
+spiral-app-state = { path = "../../crates/spiral-app-state" }
+spiral-json = { path = "../../crates/spiral-json" }
 thiserror.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -138,6 +142,7 @@ futures-executor.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 async-compat.workspace = true
+spiral-platform = { path = "../../crates/spiral-platform" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uniffi = { workspace = true, features = ["tokio"] }
 
@@ -149,12 +154,14 @@ jni = "0.22.4"
 rustls-platform-verifier = "0.7.1"
 
 [dev-dependencies]
+# Spiral: a gzip body for spiral_post_fetch's bound.
+flate2 = "1.1.9"
 strass.workspace = true
 matrix-sdk = { workspace = true, features = ["testing", "rustls-aws-lc-rs"] }
 matrix-sdk-test.workspace = true
 similar-asserts.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
 wiremock.workspace = true
 
 [build-dependencies]

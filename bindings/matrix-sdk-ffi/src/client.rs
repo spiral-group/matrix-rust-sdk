@@ -12,6 +12,9 @@
 // See the License for that specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: Room::update_active_service_members
+// returns the count.
+
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Debug,
@@ -2967,8 +2970,7 @@ async fn notification_handler(
             .await
             .ok()
             .flatten()
-            .unwrap_or_default()
-            .len() as u64,
+            .unwrap_or_default(),
         is_encrypted: Some(room.encryption_state().is_encrypted()),
         is_direct,
         is_space: room.is_space(),

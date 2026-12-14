@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: RoomSummary caches the number of
+// service members known to be active.
+
 use std::fmt;
 
 use as_variant::as_variant;
@@ -387,6 +390,10 @@ pub(crate) struct RoomSummary {
     /// known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_service_members: Option<u64>,
+    /// The number of service members in the room known to be active (joined
+    /// or invited) from a stored member event or the heroes, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_active_service_members: Option<u64>,
 }
 
 #[cfg(test)]

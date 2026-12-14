@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: requests coalesce only when they come
+// from the same consumer, as a run honours one stop condition.
+
 //! A single component that owns one background task and executes
 //! back-pagination requests coming from various components (search,
 //! latest event, read receipt).
@@ -26,10 +29,12 @@
 //!   requests concurrently
 //! - schedules by [`Priority`], higher first, FIFO within a priority
 //! - never runs two requests for the same room concurrently
-//! - deduplicates by room *and* priority: a request for a room already queued
-//!   or running at the same priority is coalesced onto that run, so both
-//!   callers await and share its result rather than paginating the same history
-//!   twice.
+//! - deduplicates by room, priority *and* consumer: a request for a room
+//!   already queued or running at the same priority for the same consumer is
+//!   coalesced onto that run, so both callers await and share its result rather
+//!   than paginating the same history twice. Requests from different consumers
+//!   never coalesce, as a run only honours the stop condition of the request
+//!   that started it.
 //!
 //! A running request is never preempted, so a queued request only starts once
 //! the current run for its room ends. Consumers bound their own runs with a
@@ -71,6 +76,21 @@ pub(crate) enum Priority {
     High,
 }
 
+/// Which component a [`BackPaginationRequest`] comes from.
+///
+/// The requests of a consumer for a room, at a priority, share their stop
+/// condition, so they can share a run; the requests of different consumers
+/// can't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Consumer {
+    /// The latest events.
+    LatestEvent,
+    /// The read receipts.
+    ReadReceipt,
+    /// The search backfill.
+    Search,
+}
+
 /// When a single room's back-pagination run should stop: a predicate over each
 /// freshly loaded batch.
 ///
@@ -87,6 +107,8 @@ pub(crate) struct BackPaginationRequest {
     pub room_id: OwnedRoomId,
     /// Scheduling priority.
     pub priority: Priority,
+    /// Who enqueued it.
+    pub consumer: Consumer,
     /// When to stop.
     pub stop: StopCondition,
     /// Number of events to request per pagination.
@@ -101,6 +123,7 @@ impl std::fmt::Debug for BackPaginationRequest {
         f.debug_struct("BackPaginationRequest")
             .field("room_id", &self.room_id)
             .field("priority", &self.priority)
+            .field("consumer", &self.consumer)
             .field("batch_size", &self.batch_size)
             .field("max_batches", &self.max_batches)
             .finish_non_exhaustive()
@@ -137,8 +160,9 @@ pub(crate) struct BackPaginationRunResult {
     pub reason: BackPaginationStopReason,
 }
 
-/// Identifies a coalescable run i.e. a room back-paginated at a given priority.
-type RequestCoalescingKey = (OwnedRoomId, Priority);
+/// Identifies a coalescable run i.e. a room back-paginated at a given priority
+/// for a given consumer.
+type RequestCoalescingKey = (OwnedRoomId, Priority, Consumer);
 
 /// A handle to an enqueued [`BackPaginationRequest`]. Dropping the last handle
 /// for a request cancels it.
@@ -244,13 +268,13 @@ impl BackPaginationQueue {
     }
 
     /// Enqueue a new request returning a handle to await it. A request for a
-    /// room already queued or running at the same priority is coalesced onto
-    /// that run rather than starting a second one.
+    /// room already queued or running at the same priority for the same
+    /// consumer is coalesced onto that run rather than starting a second one.
     pub(crate) fn enqueue(
         &self,
         request: BackPaginationRequest,
     ) -> Result<BackPaginationHandle, BackPaginationQueueError> {
-        let key = (request.room_id.clone(), request.priority);
+        let key = (request.room_id.clone(), request.priority, request.consumer);
         let (token, guard) = cancellation_for(&self.inner.cancellations, key);
 
         let (completion_tx, completion_rx) = oneshot::channel();
@@ -369,10 +393,10 @@ async fn scheduler(
     let mut next_seq: u64 = 0;
 
     // Completion senders for every request the scheduler knows about (queued or
-    // running), keyed by room and priority. A duplicate request coalesces onto
-    // the existing run by adding its completion sender here rather than
-    // starting a second run. When the run finishes every waiter for the key
-    // receives the same result.
+    // running), keyed by room, priority and consumer. A duplicate request
+    // coalesces onto the existing run by adding its completion sender here
+    // rather than starting a second run. When the run finishes every waiter for
+    // the key receives the same result.
     let mut waiters: HashMap<RequestCoalescingKey, Vec<oneshot::Sender<BackPaginationRunResult>>> =
         HashMap::new();
 
@@ -401,7 +425,11 @@ async fn scheduler(
         for event in events.drain(..) {
             match event {
                 SchedulerEvent::Submitted(submitted) => {
-                    let key = (submitted.request.room_id.clone(), submitted.request.priority);
+                    let key = (
+                        submitted.request.room_id.clone(),
+                        submitted.request.priority,
+                        submitted.request.consumer,
+                    );
 
                     if try_coalesce(&mut waiters, &key, submitted.completion) {
                         trace!(
@@ -440,9 +468,9 @@ async fn scheduler(
 ///
 /// Requests sharing a [`RequestCoalescingKey`] are functionally
 /// interchangeable, so only one run is needed; extra callers wait on the same
-/// result. Different priorities for the same room have different keys, so they
-/// never coalesce. A busy room must still let a higher-priority request wait
-/// its turn.
+/// result. Different priorities or consumers for the same room have different
+/// keys, so they never coalesce. A busy room must still let a higher-priority
+/// request wait its turn.
 fn try_coalesce(
     waiters: &mut HashMap<RequestCoalescingKey, Vec<oneshot::Sender<BackPaginationRunResult>>>,
     key: &RequestCoalescingKey,
@@ -469,7 +497,8 @@ fn schedule(
     sender: &mpsc::UnboundedSender<SchedulerEvent>,
 ) {
     for request in next_runnable(pending_requests, active_requests, max_concurrent) {
-        let key = (request.request.room_id.clone(), request.request.priority);
+        let key =
+            (request.request.room_id.clone(), request.request.priority, request.request.consumer);
 
         trace!(
             room_id = %key.0,
@@ -628,7 +657,7 @@ mod tests {
     use ruma::room_id;
 
     use super::{
-        BackPaginationRequest, PendingRequest, Priority, cancellation_for, next_runnable,
+        BackPaginationRequest, Consumer, PendingRequest, Priority, cancellation_for, next_runnable,
         try_coalesce,
     };
 
@@ -638,6 +667,7 @@ mod tests {
             request: BackPaginationRequest {
                 room_id,
                 priority,
+                consumer: Consumer::ReadReceipt,
                 // Scheduling tests never evaluate the stop condition.
                 stop: Box::new(|_| ControlFlow::Continue(())),
                 batch_size: 10,
@@ -717,12 +747,13 @@ mod tests {
         assert_eq!(pending_requests.len(), 2);
     }
 
-    /// Every handle for a room + priority shares one cancellation, so a caller
-    /// dropping its handle can't cancel a run others are still waiting on.
+    /// Every handle for a room + priority + consumer shares one cancellation,
+    /// so a caller dropping its handle can't cancel a run others are still
+    /// waiting on.
     #[test]
     fn test_cancellation_is_shared_per_key() {
         let cancellations = Mutex::new(HashMap::new());
-        let key = (room_id!("!a:e").to_owned(), Priority::Normal);
+        let key = (room_id!("!a:e").to_owned(), Priority::Normal, Consumer::ReadReceipt);
 
         let (first_token, first_guard) = cancellation_for(&cancellations, key.clone());
         let (second_token, second_guard) = cancellation_for(&cancellations, key.clone());
@@ -744,24 +775,25 @@ mod tests {
         assert!(!third_token.is_cancelled());
 
         // A different priority for the same room is a different run.
-        let other = (room_id!("!a:e").to_owned(), Priority::High);
+        let other = (room_id!("!a:e").to_owned(), Priority::High, Consumer::ReadReceipt);
         let (other_token, other_guard) = cancellation_for(&cancellations, other);
         drop(other_guard);
         assert!(other_token.is_cancelled());
         assert!(!third_token.is_cancelled());
     }
 
-    /// The first request for a room + priority opens a new run; a later one at
-    /// the same key coalesces onto it (shares its waiter list); a different
-    /// priority for the same room opens its own run.
+    /// The first request for a room + priority + consumer opens a new run; a
+    /// later one at the same key coalesces onto it (shares its waiter list); a
+    /// different priority or consumer for the same room opens its own run.
     #[test]
     fn test_coalescing() {
         let a = room_id!("!a:e");
         let mut waiters = HashMap::new();
 
         let completion = || tokio::sync::oneshot::channel().0;
-        let normal = (a.to_owned(), Priority::Normal);
-        let high = (a.to_owned(), Priority::High);
+        let normal = (a.to_owned(), Priority::Normal, Consumer::ReadReceipt);
+        let high = (a.to_owned(), Priority::High, Consumer::ReadReceipt);
+        let other_consumer = (a.to_owned(), Priority::Normal, Consumer::LatestEvent);
 
         // First request at (a, Normal): opens a new run.
         assert!(!try_coalesce(&mut waiters, &normal, completion()));
@@ -775,5 +807,10 @@ mod tests {
         assert!(!try_coalesce(&mut waiters, &high, completion()));
         assert_eq!(waiters.len(), 2);
         assert_eq!(waiters[&high].len(), 1);
+
+        // Same room and priority, different consumer: a separate run too.
+        assert!(!try_coalesce(&mut waiters, &other_consumer, completion()));
+        assert_eq!(waiters.len(), 3);
+        assert_eq!(waiters[&other_consumer].len(), 1);
     }
 }

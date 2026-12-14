@@ -1,3 +1,7 @@
+// Modified by the Spiral authors, 2026: the active service members are counted
+// again after each sync, in groups too, and a hinted user with no stored member
+// event counts.
+
 use std::{assert_matches, collections::BTreeSet, time::Duration};
 
 use futures_util::{StreamExt, pin_mut};
@@ -12,7 +16,7 @@ use matrix_sdk_test::{
     async_test, event_factory::EventFactory,
 };
 use ruma::{
-    EventEncryptionAlgorithm, MilliSecondsSinceUnixEpoch, RoomVersionId, event_id,
+    EventEncryptionAlgorithm, MilliSecondsSinceUnixEpoch, OwnedUserId, RoomVersionId, event_id,
     events::{
         AnyStrippedStateEvent, AnySyncStateEvent, SyncStateEvent,
         room::{
@@ -2406,13 +2410,13 @@ async fn test_update_active_service_members() {
         )
         .await;
 
-    // We check the active human and service members: no service members and a
-    // single human member
+    // We check the active human and service members: a single human member, and
+    // both service members count, as no stored member event says they left
     let active_members = room.members_no_sync(RoomMemberships::ACTIVE).await.unwrap();
     assert_eq!(active_members.len(), 1);
     assert_eq!(room.service_members().unwrap().len(), 2);
-    assert!(room.update_active_service_members().await.unwrap().unwrap().is_empty());
-    assert!(room.active_service_members_count().is_none());
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
     // Now another user joined the room
     let human_user = f.member(User::Carol).display_name("Human").into_raw_sync_state();
@@ -2428,8 +2432,8 @@ async fn test_update_active_service_members() {
     let active_members = room.members_no_sync(RoomMemberships::ACTIVE).await.unwrap();
     assert_eq!(active_members.len(), 2);
     assert_eq!(room.service_members().unwrap().len(), 2);
-    assert!(room.update_active_service_members().await.unwrap().unwrap().is_empty());
-    assert!(room.active_service_members_count().is_none());
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
     // Now one of the service members in the member hints joined the room
     let service_member_1 = f.member(service_member_id_1).into_raw_sync_state();
@@ -2445,8 +2449,8 @@ async fn test_update_active_service_members() {
     let active_members = room.members_no_sync(RoomMemberships::ACTIVE).await.unwrap();
     assert_eq!(active_members.len(), 3);
     assert_eq!(room.service_members().unwrap().len(), 2);
-    assert_eq!(room.update_active_service_members().await.unwrap().unwrap().len(), 1);
-    assert_eq!(room.active_service_members_count().unwrap_or_default(), 1);
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
     // And a second one joins too
     let service_member_2 = f.member(service_member_id_2).into_raw_sync_state();
@@ -2462,8 +2466,8 @@ async fn test_update_active_service_members() {
     let active_members = room.members_no_sync(RoomMemberships::ACTIVE).await.unwrap();
     assert_eq!(active_members.len(), 4);
     assert_eq!(room.service_members().unwrap().len(), 2);
-    assert_eq!(room.update_active_service_members().await.unwrap().unwrap().len(), 2);
-    assert_eq!(room.active_service_members_count().unwrap_or_default(), 2);
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
     // And now the 2nd service member leaves the room
     let service_member_2_left = f.member(service_member_id_2).leave().into_raw_sync_state();
@@ -2481,12 +2485,12 @@ async fn test_update_active_service_members() {
     let active_members = room.members_no_sync(RoomMemberships::ACTIVE).await.unwrap();
     assert_eq!(active_members.len(), 3);
     assert_eq!(room.service_members().unwrap().len(), 2);
-    assert_eq!(room.update_active_service_members().await.unwrap().unwrap().len(), 1);
-    assert_eq!(room.active_service_members_count().unwrap_or_default(), 1);
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(1));
+    assert_eq!(room.active_service_members_count(), Some(1));
 }
 
 #[async_test]
-async fn test_active_service_members_resets_when_member_counts_change() {
+async fn test_active_service_members_are_recounted_when_member_counts_change() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let user_id = client.user_id().unwrap();
@@ -2521,23 +2525,28 @@ async fn test_active_service_members_resets_when_member_counts_change() {
     assert_eq!(room.service_members().unwrap().len(), 2);
 
     // We got some computed values after update_active_service_members
-    assert_eq!(room.update_active_service_members().await.unwrap().unwrap().len(), 2);
-    assert_eq!(room.active_service_members_count().unwrap(), 2);
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
-    // But then the member counts change
+    // But then the member counts change, as one of the service members leaves
     let room = server
         .sync_room(
             &client,
-            AnyRoomBuilder::Joined(JoinedRoomBuilder::default().set_joined_members_count(32)),
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default()
+                    .set_joined_members_count(32)
+                    .add_state_event(f.member(service_member_id_2).leave().into_raw_sync_state()),
+            ),
         )
         .await;
 
-    // And the active service members should be reset to None
-    assert!(room.active_service_members_count().is_none());
+    // And the active service members are counted again from the stored
+    // members, instead of being forgotten until somebody recounts them
+    assert_eq!(room.active_service_members_count(), Some(1));
 }
 
 #[async_test]
-async fn test_cached_active_service_members_resets_when_member_counts_change() {
+async fn test_cached_active_service_members_are_recounted_when_member_counts_change() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let user_id = client.user_id().unwrap();
@@ -2572,19 +2581,24 @@ async fn test_cached_active_service_members_resets_when_member_counts_change() {
     assert_eq!(room.service_members().unwrap().len(), 2);
 
     // We got some computed values after update_active_service_members
-    assert_eq!(room.update_active_service_members().await.unwrap().unwrap().len(), 2);
-    assert_eq!(room.active_service_members_count().unwrap(), 2);
+    assert_eq!(room.update_active_service_members().await.unwrap(), Some(2));
+    assert_eq!(room.active_service_members_count(), Some(2));
 
-    // But then the member counts change
+    // But then the member counts change, as one of the service members leaves
     let room = server
         .sync_room(
             &client,
-            AnyRoomBuilder::Joined(JoinedRoomBuilder::default().set_joined_members_count(32)),
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default()
+                    .set_joined_members_count(32)
+                    .add_state_event(f.member(service_member_id_2).leave().into_raw_sync_state()),
+            ),
         )
         .await;
 
-    // And the active service members should be reset to None
-    assert!(room.active_service_members_count().is_none());
+    // And the active service members are counted again from the stored
+    // members, instead of being forgotten until somebody recounts them
+    assert_eq!(room.active_service_members_count(), Some(1));
 }
 
 #[async_test]
@@ -2602,7 +2616,7 @@ async fn test_cached_active_service_members_updates_on_sync_members() {
         .into_raw_sync_state();
     let own_member_event = f.member(user_id).display_name("Me").into_raw_sync_state();
     let service_member_1 = f.member(service_member_id_1).into_raw::<RoomMemberEvent>();
-    let service_member_2 = f.member(service_member_id_2).into_raw::<RoomMemberEvent>();
+    let service_member_2 = f.member(service_member_id_2).leave().into_raw::<RoomMemberEvent>();
 
     // We start with just the room and our own member event, no service events
     let room = server
@@ -2620,11 +2634,11 @@ async fn test_cached_active_service_members_updates_on_sync_members() {
     assert_eq!(active_members.len(), 1);
     assert_eq!(room.service_members().unwrap().len(), 2);
 
-    // We don't have a computed value for active service members yet
-    assert!(room.active_service_members_count().is_none());
+    // Both service members count, as no stored member event says otherwise
+    assert_eq!(room.active_service_members_count(), Some(2));
 
-    // But if we now sync the room members, the active service members should be
-    // updated
+    // But if we now sync the room members, and one of them has left, the active
+    // service members should be updated
     server
         .mock_get_members()
         .ok(vec![service_member_1, service_member_2])
@@ -2635,8 +2649,100 @@ async fn test_cached_active_service_members_updates_on_sync_members() {
     room.sync_members().await.expect("sync_members");
 
     // We got some computed values after sync_members
-    assert!(room.active_service_members_count().is_some());
-    assert_eq!(room.active_service_members_count().unwrap(), 2);
+    assert_eq!(room.active_service_members_count(), Some(1));
+}
+
+#[async_test]
+async fn test_active_service_members_stay_counted_in_a_group() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let user_id = client.user_id().unwrap();
+    let alice = User::Alice;
+    let bob = User::Bob;
+    let service_member = User::Carol;
+    let f = EventFactory::new().default_room();
+    let summary = |joined: u64, heroes: Vec<User>| {
+        json!({
+            "m.joined_member_count": joined,
+            "m.invited_member_count": 0,
+            "m.heroes": heroes.into_iter().map(|user| user.as_str().to_owned()).collect::<Vec<_>>(),
+        })
+    };
+    let hero_ids = |heroes: Vec<matrix_sdk::RoomHeroWithProfile>| {
+        heroes.into_iter().map(|hero| hero.user_id).collect::<Vec<OwnedUserId>>()
+    };
+
+    // A group of us, Alice and Bob, whose hint names a service member who
+    // isn't in the room yet.
+    let room = server
+        .sync_room(
+            &client,
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default()
+                    .set_room_summary(summary(3, vec![alice, bob]))
+                    .add_state_event(f.member(user_id).display_name("Me").into_raw_sync_state())
+                    .add_state_event(f.member(alice).display_name("Alice").into_raw_sync_state())
+                    .add_state_event(f.member(bob).display_name("Bob").into_raw_sync_state())
+                    .add_state_event(f.member(User::Ella).leave().into_raw_sync_state())
+                    .add_state_event(
+                        f.member_hints(BTreeSet::from([service_member.into()]))
+                            .sender(alice)
+                            .into_raw_sync_state(),
+                    ),
+            ),
+        )
+        .await;
+    // With no member event stored for it, the hinted user counts.
+    assert_eq!(room.active_service_members_count(), Some(1));
+
+    // The service member joins.
+    let room = server
+        .sync_room(
+            &client,
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default()
+                    .set_room_summary(summary(4, vec![alice, bob, service_member]))
+                    .add_state_event(
+                        f.member(service_member).display_name("Service").into_raw_sync_state(),
+                    ),
+            ),
+        )
+        .await;
+    assert_eq!(room.active_service_members_count(), Some(1));
+    assert_eq!(room.cached_display_name().unwrap().to_string(), "Alice, Bob");
+    assert_eq!(hero_ids(room.heroes().await), vec![OwnedUserId::from(alice), bob.into()]);
+
+    // The hint changes: it still names the joined service member, and adds a
+    // user who has left.
+    let room = server
+        .sync_room(
+            &client,
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default().add_state_event(
+                    f.member_hints(BTreeSet::from([service_member.into(), User::Ella.into()]))
+                        .sender(alice)
+                        .into_raw_sync_state(),
+                ),
+            ),
+        )
+        .await;
+    assert_eq!(room.active_service_members_count(), Some(1));
+    assert_eq!(room.cached_display_name().unwrap().to_string(), "Alice, Bob");
+
+    // Bob leaves.
+    let room = server
+        .sync_room(
+            &client,
+            AnyRoomBuilder::Joined(
+                JoinedRoomBuilder::default()
+                    .set_room_summary(summary(3, vec![alice, service_member]))
+                    .add_state_event(f.member(bob).leave().into_raw_sync_state()),
+            ),
+        )
+        .await;
+    assert_eq!(room.active_service_members_count(), Some(1));
+    assert_eq!(room.cached_display_name().unwrap().to_string(), "Alice");
+    assert_eq!(hero_ids(room.heroes().await), vec![OwnedUserId::from(alice)]);
 }
 
 #[async_test]

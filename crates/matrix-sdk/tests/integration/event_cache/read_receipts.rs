@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: tests that a silent event type
+// (Spiral's «Not translated» marker) counts as neither unread, a notification
+// nor a mention, also once decrypted.
+
 //! All the tests in this file follow the same pattern:
 //!
 //! - join a room with no events at first,
@@ -1050,4 +1054,255 @@ async fn test_compute_unread_counts_after_backfill_from_disk() {
     assert_let_timeout!(Duration::from_secs(2), Ok(_) = room_cache_updates.recv());
 
     assert_eq!(room.num_unread_messages(), 3);
+}
+
+/// Spiral's «Not translated» marker, the event type Spiral's apps pass to
+/// `ClientBuilder::silent_event_types`.
+const SPIRAL_TOOL_SKIPPED: &str = "com.spiral.tool.skipped";
+
+/// A client that never notifies about Spiral's marker, as Spiral's apps build
+/// it; `silent` false builds one with the defaults.
+async fn spiral_client(server: &MatrixMockServer, silent: bool) -> matrix_sdk::Client {
+    server
+        .client_builder()
+        .on_builder(move |builder| {
+            if silent {
+                builder.silent_event_types(vec![SPIRAL_TOOL_SKIPPED.to_owned()])
+            } else {
+                builder
+            }
+        })
+        .build()
+        .await
+}
+
+/// Syncs a marker that also @-mentions the user into a room set to «All
+/// messages» (a room rule that notifies on every event, whatever its type),
+/// after a message from Bob, and returns the room's counts: unread messages,
+/// notifications, mentions.
+async fn spiral_counts_after_a_marker(silent: bool) -> (u64, u64, u64) {
+    let server = MatrixMockServer::new().await;
+    let client = spiral_client(&server, silent).await;
+    let own_user_id = client.user_id().unwrap().to_owned();
+
+    let room_id = room_id!("!omelette:fromage.fr");
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+    assert!(room_cache_updates.is_empty());
+
+    let push_rules = spiral_all_messages_push_rules(&own_user_id, room_id);
+    let member_event =
+        f.member(&own_user_id).membership(MembershipState::Join).event_id(event_id!("$member"));
+    let marker = spiral_tool_skipped_marker("$2", "$1", Some(&own_user_id));
+
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_custom_global_account_data(push_rules);
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id)
+                    .add_state_event(member_event)
+                    .add_timeline_event(f.text_msg("bonjour").event_id(event_id!("$1")))
+                    .add_timeline_event(marker),
+            );
+        })
+        .await;
+
+    assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+
+    (room.num_unread_messages(), room.num_unread_notifications(), room.num_unread_mentions())
+}
+
+/// Spiral: the marker is a silent type, so the message counts and the marker
+/// — which only draws a line under it — counts as neither a notification nor
+/// a mention, though it carries `m.mentions` for the user. (Unread: a pin,
+/// upstream already leaves a custom type out of the unread count.)
+#[async_test]
+async fn test_spiral_tool_skipped_marker_counts_nothing() {
+    let (unread, notifications, mentions) = spiral_counts_after_a_marker(true).await;
+
+    assert_eq!(unread, 1, "the marker counted as unread");
+    assert_eq!(notifications, 1, "the marker counted as a notification");
+    assert_eq!(mentions, 0, "the marker counted as a mention");
+}
+
+/// Without `silent_event_types`, the same marker notifies and highlights,
+/// as the spec says: the silence comes from the client's list alone.
+#[async_test]
+async fn test_without_silent_event_types_the_marker_notifies() {
+    let (unread, notifications, mentions) = spiral_counts_after_a_marker(false).await;
+
+    assert_eq!(unread, 1);
+    assert_eq!(notifications, 2);
+    assert_eq!(mentions, 1);
+}
+
+/// Spiral: the same room rule, asked directly — the push context every
+/// other path uses (decryption, back-pagination, the notification client)
+/// gives the marker no action at all, mention or not, and the message its
+/// notify. Without the list, the marker notifies and highlights.
+#[async_test]
+async fn test_spiral_tool_skipped_marker_has_no_push_actions() {
+    for silent in [true, false] {
+        let server = MatrixMockServer::new().await;
+        let client = spiral_client(&server, silent).await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+
+        let room_id = room_id!("!omelette:fromage.fr");
+        let f = EventFactory::new().room(room_id).sender(User::Bob);
+        let push_rules = spiral_all_messages_push_rules(&own_user_id, room_id);
+        let member_event =
+            f.member(&own_user_id).membership(MembershipState::Join).event_id(event_id!("$member"));
+
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder.add_custom_global_account_data(push_rules);
+                builder
+                    .add_joined_room(JoinedRoomBuilder::new(room_id).add_state_event(member_event));
+            })
+            .await;
+        let room = client.get_room(room_id).unwrap();
+        let push_context = room.push_context().await.unwrap().expect("a push context");
+
+        let message = f.text_msg("bonjour").event_id(event_id!("$1")).into_raw_sync();
+        assert!(push_context.for_event(&message).await.iter().any(|action| action.should_notify()));
+
+        let marker = spiral_tool_skipped_marker("$2", "$1", Some(&own_user_id));
+        let actions = push_context.for_event(&marker).await;
+        if silent {
+            assert!(actions.is_empty(), "the marker has push actions: {actions:?}");
+        } else {
+            assert!(actions.iter().any(|action| action.should_notify()));
+            assert!(actions.iter().any(|action| action.is_highlight()));
+        }
+    }
+}
+
+/// Spiral: an encrypted event that decrypts to the marker is silent — the
+/// type is read after decryption, not from `m.room.encrypted`. Without the
+/// list, the same decrypted marker notifies.
+#[cfg(feature = "e2e-encryption")]
+#[async_test]
+async fn test_spiral_encrypted_tool_skipped_marker_is_silent_once_decrypted() {
+    use matrix_sdk_test::DEFAULT_TEST_ROOM_ID;
+    use ruma::{
+        events::{MessageLikeEventType, room::encrypted::OriginalSyncRoomEncryptedEvent},
+        owned_event_id,
+    };
+
+    for silent in [true, false] {
+        let server = MatrixMockServer::new().await;
+        let client = spiral_client(&server, silent).await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+        let room_id: &ruma::RoomId = *DEFAULT_TEST_ROOM_ID;
+
+        server.mock_query_keys().ok().mount().await;
+        let push_rules = spiral_all_messages_push_rules(&own_user_id, room_id);
+        let member_event = EventFactory::new()
+            .room(room_id)
+            .member(&own_user_id)
+            .membership(MembershipState::Join)
+            .event_id(event_id!("$member"));
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder.add_custom_global_account_data(push_rules);
+                builder.add_joined_room(JoinedRoomBuilder::default().add_state_event(member_event));
+            })
+            .await;
+        let room = client.get_room(room_id).unwrap();
+
+        server.mock_room_state_encryption().encrypted().mount().await;
+        assert!(room.latest_encryption_state().await.unwrap().is_encrypted());
+        server.mock_get_members().ok(vec![]).mount().await;
+        let (event_receiver, mock) = server
+            .mock_room_send()
+            .for_type(MessageLikeEventType::RoomEncrypted)
+            .ok_with_capture(owned_event_id!("$marker"), own_user_id.clone());
+        mock.expect(1).mount().await;
+
+        room.send_raw(
+            SPIRAL_TOOL_SKIPPED,
+            serde_json::json!({
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$1" },
+                "com.spiral.tool.skipped": { "kinds": ["translate"] }
+            }),
+        )
+        .with_transaction_id("marker".into())
+        .await
+        .unwrap();
+
+        // The client encrypts as itself, and push rules never notify a
+        // user's own events: hand the event over as the agent's. The
+        // session still decrypts it (the trust requirement is "untrusted").
+        let mut encrypted: serde_json::Value =
+            serde_json::from_str(event_receiver.await.unwrap().json().get()).unwrap();
+        encrypted["sender"] = "@agent-a:localhost".into();
+        let encrypted = ruma::serde::Raw::new(&encrypted)
+            .unwrap()
+            .cast_unchecked::<OriginalSyncRoomEncryptedEvent>();
+        let push_context = room.push_context().await.unwrap();
+        let decrypted = room.decrypt_event(&encrypted, push_context.as_ref()).await.unwrap();
+
+        assert_eq!(
+            decrypted.raw().get_field::<String>("type").unwrap().as_deref(),
+            Some(SPIRAL_TOOL_SKIPPED)
+        );
+        let actions = decrypted.push_actions().expect("push actions were computed");
+        if silent {
+            assert!(actions.is_empty(), "the decrypted marker has push actions: {actions:?}");
+        } else {
+            assert!(actions.iter().any(|action| action.should_notify()));
+        }
+    }
+}
+
+/// The server's default rules plus «All messages» for `room_id`.
+fn spiral_all_messages_push_rules(
+    own_user_id: &ruma::UserId,
+    room_id: &ruma::RoomId,
+) -> serde_json::Value {
+    use ruma::{
+        events::push_rules::PushRulesEventContent,
+        push::{Action, NewPushRule, NewSimplePushRule, Ruleset},
+    };
+
+    let mut ruleset = Ruleset::server_default(own_user_id);
+    ruleset
+        .insert(
+            NewPushRule::Room(NewSimplePushRule::new(room_id.to_owned(), vec![Action::Notify])),
+            None,
+            None,
+        )
+        .unwrap();
+    serde_json::json!({ "type": "m.push_rules", "content": PushRulesEventContent::new(ruleset) })
+}
+
+/// An agent's cleartext marker under `parent`, @-mentioning `mentioned`.
+fn spiral_tool_skipped_marker(
+    event_id: &str,
+    parent: &str,
+    mentioned: Option<&ruma::UserId>,
+) -> ruma::serde::Raw<ruma::events::AnySyncTimelineEvent> {
+    let mut content = serde_json::json!({
+        "m.relates_to": { "rel_type": "m.reference", "event_id": parent },
+        "com.spiral.tool.skipped": { "kinds": ["translate"] }
+    });
+    if let Some(user_id) = mentioned {
+        content["m.mentions"] = serde_json::json!({ "user_ids": [user_id] });
+    }
+    ruma::serde::Raw::new(&serde_json::json!({
+        "type": SPIRAL_TOOL_SKIPPED,
+        "event_id": event_id,
+        "sender": "@agent-a:fromage.fr",
+        "origin_server_ts": 1_700_000_000_000u64,
+        "content": content
+    }))
+    .unwrap()
+    .cast_unchecked()
 }

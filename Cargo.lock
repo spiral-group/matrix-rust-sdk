@@ -1314,9 +1314,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -3819,6 +3819,7 @@ dependencies = [
  "console_error_panic_hook",
  "extension-trait",
  "eyeball-im",
+ "flate2",
  "futures-executor",
  "futures-util",
  "jni",
@@ -3843,6 +3844,10 @@ dependencies = [
  "serde",
  "serde_json",
  "similar-asserts",
+ "spiral-app-artifact",
+ "spiral-app-state",
+ "spiral-json",
+ "spiral-platform",
  "strass",
  "tempfile",
  "thiserror 2.0.20",
@@ -6087,9 +6092,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6308,6 +6313,63 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spiral-app-artifact"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "matrix-sdk-crypto",
+ "ruma",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "spiral-json",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "spiral-app-state"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "spiral-app-artifact",
+ "spiral-json",
+ "unicode-segmentation",
+ "uuid",
+]
+
+[[package]]
+name = "spiral-json"
+version = "0.1.0"
+
+[[package]]
+name = "spiral-platform"
+version = "0.1.0"
+dependencies = [
+ "eyeball",
+ "futures-util",
+ "hyper",
+ "proptest",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-segmentation",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

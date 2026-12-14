@@ -1,0 +1,3493 @@
+{
+ "about": "Golden vectors of P6 (posts-crate-plan.md): a post's touches (spiral-app-state Touches, the FFI's SpiralPostTouches) and whom a write pushes (PostReader::write_summary, the FFI's SpiralAppPostState.write_summary). Written by hand from the rules agreed with iOS and Android 2026-12-08, not computed by the code under test. Touches: a touch counts for 5 s, inclusive, in seconds of a monotonic clock with a 1e-9 tolerance; a clock that went back, or a time that is not a finite number at or above 0, fails closed; one expand per touch; nothing touched at or before the last expand or the viewer's close opens the screen; haptics are the crate's preset bucket (ten at once, then one per 100 ms) and need no touch. Whom a write pushes (D16, decision 235): the summary's notify_users read as every reader reads it (all strings, else nobody), kept in order when joined, not oneself, not awaiting a reply, not mentioned by a write still on the way, at most 255 bytes, once each, the first 50. Untouched: notify_users keeps only the senders of the moves after one's own newest that no write on the way answers; left with nobody the key goes and a ping becomes a badge (only a ping: none, other values and no notify stay as they are). Mentions do not depend on notify. answers are the event ids of the moves after one's own newest, kept by the fold, that no write on the way answers yet. The summary out equals the summary in as JSON; keys are sorted.",
+ "format": "touches: {name, steps}; each step {do, at?, expect?} runs in order on one new object: do is record, revoke, viewer_closed, is_recent, consume_for_expand or allows_haptic; at is seconds, or the string NaN, inf or -inf; expect is the boolean answer of an ask. write_summary: {name, own, actions, pending, joined, touched, summary, expect}; actions are raw com.spiral.app.action events of the post $post, absorbed before the call; pending are the writes on the way, each {mentions, answers}; summary is a JSON object, null for none, or a string taken as the summary's text as it is; expect is {summary, mentions, answers} (summary compared as JSON) or {refused: not_a_summary}.",
+ "limits": {
+  "touch_window_s": 5,
+  "max_mentions": 50,
+  "max_mention_bytes": 255
+ },
+ "touches": [
+  {
+   "name": "recent just inside the window",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "is_recent",
+     "at": 4.99,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "stale just past the window",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "is_recent",
+     "at": 5.01,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "stale a microsecond past the window",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "is_recent",
+     "at": 5.000001,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "the window's edge counts",
+   "steps": [
+    {
+     "do": "record",
+     "at": 1
+    },
+    {
+     "do": "is_recent",
+     "at": 6,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "the window's edge counts in floating point",
+   "steps": [
+    {
+     "do": "record",
+     "at": 3.05
+    },
+    {
+     "do": "is_recent",
+     "at": 8.05,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "no touch",
+   "steps": [
+    {
+     "do": "is_recent",
+     "at": 0,
+     "expect": false
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 0,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "a touch at the instant it is asked about",
+   "steps": [
+    {
+     "do": "record",
+     "at": 2
+    },
+    {
+     "do": "is_recent",
+     "at": 2,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a revoked touch",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "revoke"
+    },
+    {
+     "do": "is_recent",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "two expands on one touch",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 2,
+     "expect": false
+    },
+    {
+     "do": "is_recent",
+     "at": 2,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a new touch, a new expand",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "record",
+     "at": 2
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 3,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "an expand after the viewer closed",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "viewer_closed",
+     "at": 1
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 2,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 3
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 4,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a touch at the instant the viewer closed",
+   "steps": [
+    {
+     "do": "viewer_closed",
+     "at": 1
+    },
+    {
+     "do": "record",
+     "at": 1
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "the viewer closed before any touch",
+   "steps": [
+    {
+     "do": "viewer_closed",
+     "at": 0
+    },
+    {
+     "do": "record",
+     "at": 0.5
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "an expand needs a recent touch",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 5.01,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "a clock that went back",
+   "steps": [
+    {
+     "do": "record",
+     "at": 10
+    },
+    {
+     "do": "is_recent",
+     "at": 9,
+     "expect": false
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 9,
+     "expect": false
+    },
+    {
+     "do": "is_recent",
+     "at": 12,
+     "expect": true
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 12,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a touch stamped before the last expand",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "record",
+     "at": 0.5
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1.5,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "times that are not times",
+   "steps": [
+    {
+     "do": "record",
+     "at": "NaN"
+    },
+    {
+     "do": "is_recent",
+     "at": "NaN",
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": -1
+    },
+    {
+     "do": "is_recent",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "record",
+     "at": "NaN"
+    },
+    {
+     "do": "is_recent",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "is_recent",
+     "at": "inf",
+     "expect": false
+    },
+    {
+     "do": "is_recent",
+     "at": -1,
+     "expect": false
+    },
+    {
+     "do": "consume_for_expand",
+     "at": "NaN",
+     "expect": false
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a viewer closed at a time that is not one closes every touch so far",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "viewer_closed",
+     "at": "NaN"
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 2
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 3,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a viewer closed at a negative time closes every touch so far",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "viewer_closed",
+     "at": -1
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 2
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 3,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a viewer closed at -inf closes every touch so far",
+   "steps": [
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "viewer_closed",
+     "at": "-inf"
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 2
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 3,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "a touch at inf is no touch",
+   "steps": [
+    {
+     "do": "record",
+     "at": "inf"
+    },
+    {
+     "do": "is_recent",
+     "at": 1,
+     "expect": false
+    },
+    {
+     "do": "record",
+     "at": 0
+    },
+    {
+     "do": "record",
+     "at": "inf"
+    },
+    {
+     "do": "is_recent",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "consume_for_expand",
+     "at": 1,
+     "expect": true
+    }
+   ]
+  },
+  {
+   "name": "haptics: ten at once, then one per 100 ms, with no touch",
+   "steps": [
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0,
+     "expect": false
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0.1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0.15,
+     "expect": false
+    }
+   ]
+  },
+  {
+   "name": "haptics: a clock that went back earns nothing",
+   "steps": [
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1,
+     "expect": true
+    },
+    {
+     "do": "allows_haptic",
+     "at": 0.5,
+     "expect": false
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1.05,
+     "expect": false
+    },
+    {
+     "do": "allows_haptic",
+     "at": 1.1,
+     "expect": true
+    }
+   ]
+  }
+ ],
+ "write_summary": [
+  {
+   "name": "touched: the named joined people, in order",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bob:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@bob:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md",
+     "@ann:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "oneself named",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@me:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@me:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "a name not joined",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@dan:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@dan:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "a name already awaiting",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@cat:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      },
+      "m.mentions": {
+       "user_ids": [
+        "@ann:spiral.md"
+       ]
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md",
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md"
+    ],
+    "answers": [
+     "$a1"
+    ]
+   }
+  },
+  {
+   "name": "awaiting ends when they act",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@cat:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      },
+      "m.mentions": {
+       "user_ids": [
+        "@ann:spiral.md"
+       ]
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": [
+     "$a1",
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "a name a pending write pinged",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [
+    {
+     "mentions": [
+      "@bob:spiral.md"
+     ],
+     "answers": []
+    }
+   ],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bob:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@bob:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "named twice",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md",
+      "@ann:spiral.md",
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "51 names",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@u01:spiral.md",
+    "@u02:spiral.md",
+    "@u03:spiral.md",
+    "@u04:spiral.md",
+    "@u05:spiral.md",
+    "@u06:spiral.md",
+    "@u07:spiral.md",
+    "@u08:spiral.md",
+    "@u09:spiral.md",
+    "@u10:spiral.md",
+    "@u11:spiral.md",
+    "@u12:spiral.md",
+    "@u13:spiral.md",
+    "@u14:spiral.md",
+    "@u15:spiral.md",
+    "@u16:spiral.md",
+    "@u17:spiral.md",
+    "@u18:spiral.md",
+    "@u19:spiral.md",
+    "@u20:spiral.md",
+    "@u21:spiral.md",
+    "@u22:spiral.md",
+    "@u23:spiral.md",
+    "@u24:spiral.md",
+    "@u25:spiral.md",
+    "@u26:spiral.md",
+    "@u27:spiral.md",
+    "@u28:spiral.md",
+    "@u29:spiral.md",
+    "@u30:spiral.md",
+    "@u31:spiral.md",
+    "@u32:spiral.md",
+    "@u33:spiral.md",
+    "@u34:spiral.md",
+    "@u35:spiral.md",
+    "@u36:spiral.md",
+    "@u37:spiral.md",
+    "@u38:spiral.md",
+    "@u39:spiral.md",
+    "@u40:spiral.md",
+    "@u41:spiral.md",
+    "@u42:spiral.md",
+    "@u43:spiral.md",
+    "@u44:spiral.md",
+    "@u45:spiral.md",
+    "@u46:spiral.md",
+    "@u47:spiral.md",
+    "@u48:spiral.md",
+    "@u49:spiral.md",
+    "@u50:spiral.md",
+    "@u51:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@u01:spiral.md",
+     "@u02:spiral.md",
+     "@u03:spiral.md",
+     "@u04:spiral.md",
+     "@u05:spiral.md",
+     "@u06:spiral.md",
+     "@u07:spiral.md",
+     "@u08:spiral.md",
+     "@u09:spiral.md",
+     "@u10:spiral.md",
+     "@u11:spiral.md",
+     "@u12:spiral.md",
+     "@u13:spiral.md",
+     "@u14:spiral.md",
+     "@u15:spiral.md",
+     "@u16:spiral.md",
+     "@u17:spiral.md",
+     "@u18:spiral.md",
+     "@u19:spiral.md",
+     "@u20:spiral.md",
+     "@u21:spiral.md",
+     "@u22:spiral.md",
+     "@u23:spiral.md",
+     "@u24:spiral.md",
+     "@u25:spiral.md",
+     "@u26:spiral.md",
+     "@u27:spiral.md",
+     "@u28:spiral.md",
+     "@u29:spiral.md",
+     "@u30:spiral.md",
+     "@u31:spiral.md",
+     "@u32:spiral.md",
+     "@u33:spiral.md",
+     "@u34:spiral.md",
+     "@u35:spiral.md",
+     "@u36:spiral.md",
+     "@u37:spiral.md",
+     "@u38:spiral.md",
+     "@u39:spiral.md",
+     "@u40:spiral.md",
+     "@u41:spiral.md",
+     "@u42:spiral.md",
+     "@u43:spiral.md",
+     "@u44:spiral.md",
+     "@u45:spiral.md",
+     "@u46:spiral.md",
+     "@u47:spiral.md",
+     "@u48:spiral.md",
+     "@u49:spiral.md",
+     "@u50:spiral.md",
+     "@u51:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@u01:spiral.md",
+      "@u02:spiral.md",
+      "@u03:spiral.md",
+      "@u04:spiral.md",
+      "@u05:spiral.md",
+      "@u06:spiral.md",
+      "@u07:spiral.md",
+      "@u08:spiral.md",
+      "@u09:spiral.md",
+      "@u10:spiral.md",
+      "@u11:spiral.md",
+      "@u12:spiral.md",
+      "@u13:spiral.md",
+      "@u14:spiral.md",
+      "@u15:spiral.md",
+      "@u16:spiral.md",
+      "@u17:spiral.md",
+      "@u18:spiral.md",
+      "@u19:spiral.md",
+      "@u20:spiral.md",
+      "@u21:spiral.md",
+      "@u22:spiral.md",
+      "@u23:spiral.md",
+      "@u24:spiral.md",
+      "@u25:spiral.md",
+      "@u26:spiral.md",
+      "@u27:spiral.md",
+      "@u28:spiral.md",
+      "@u29:spiral.md",
+      "@u30:spiral.md",
+      "@u31:spiral.md",
+      "@u32:spiral.md",
+      "@u33:spiral.md",
+      "@u34:spiral.md",
+      "@u35:spiral.md",
+      "@u36:spiral.md",
+      "@u37:spiral.md",
+      "@u38:spiral.md",
+      "@u39:spiral.md",
+      "@u40:spiral.md",
+      "@u41:spiral.md",
+      "@u42:spiral.md",
+      "@u43:spiral.md",
+      "@u44:spiral.md",
+      "@u45:spiral.md",
+      "@u46:spiral.md",
+      "@u47:spiral.md",
+      "@u48:spiral.md",
+      "@u49:spiral.md",
+      "@u50:spiral.md",
+      "@u51:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@u01:spiral.md",
+     "@u02:spiral.md",
+     "@u03:spiral.md",
+     "@u04:spiral.md",
+     "@u05:spiral.md",
+     "@u06:spiral.md",
+     "@u07:spiral.md",
+     "@u08:spiral.md",
+     "@u09:spiral.md",
+     "@u10:spiral.md",
+     "@u11:spiral.md",
+     "@u12:spiral.md",
+     "@u13:spiral.md",
+     "@u14:spiral.md",
+     "@u15:spiral.md",
+     "@u16:spiral.md",
+     "@u17:spiral.md",
+     "@u18:spiral.md",
+     "@u19:spiral.md",
+     "@u20:spiral.md",
+     "@u21:spiral.md",
+     "@u22:spiral.md",
+     "@u23:spiral.md",
+     "@u24:spiral.md",
+     "@u25:spiral.md",
+     "@u26:spiral.md",
+     "@u27:spiral.md",
+     "@u28:spiral.md",
+     "@u29:spiral.md",
+     "@u30:spiral.md",
+     "@u31:spiral.md",
+     "@u32:spiral.md",
+     "@u33:spiral.md",
+     "@u34:spiral.md",
+     "@u35:spiral.md",
+     "@u36:spiral.md",
+     "@u37:spiral.md",
+     "@u38:spiral.md",
+     "@u39:spiral.md",
+     "@u40:spiral.md",
+     "@u41:spiral.md",
+     "@u42:spiral.md",
+     "@u43:spiral.md",
+     "@u44:spiral.md",
+     "@u45:spiral.md",
+     "@u46:spiral.md",
+     "@u47:spiral.md",
+     "@u48:spiral.md",
+     "@u49:spiral.md",
+     "@u50:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "51 names, oneself among them",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@u01:spiral.md",
+    "@u02:spiral.md",
+    "@u03:spiral.md",
+    "@u04:spiral.md",
+    "@u05:spiral.md",
+    "@u06:spiral.md",
+    "@u07:spiral.md",
+    "@u08:spiral.md",
+    "@u09:spiral.md",
+    "@u10:spiral.md",
+    "@u11:spiral.md",
+    "@u12:spiral.md",
+    "@u13:spiral.md",
+    "@u14:spiral.md",
+    "@u15:spiral.md",
+    "@u16:spiral.md",
+    "@u17:spiral.md",
+    "@u18:spiral.md",
+    "@u19:spiral.md",
+    "@u20:spiral.md",
+    "@u21:spiral.md",
+    "@u22:spiral.md",
+    "@u23:spiral.md",
+    "@u24:spiral.md",
+    "@u25:spiral.md",
+    "@u26:spiral.md",
+    "@u27:spiral.md",
+    "@u28:spiral.md",
+    "@u29:spiral.md",
+    "@u30:spiral.md",
+    "@u31:spiral.md",
+    "@u32:spiral.md",
+    "@u33:spiral.md",
+    "@u34:spiral.md",
+    "@u35:spiral.md",
+    "@u36:spiral.md",
+    "@u37:spiral.md",
+    "@u38:spiral.md",
+    "@u39:spiral.md",
+    "@u40:spiral.md",
+    "@u41:spiral.md",
+    "@u42:spiral.md",
+    "@u43:spiral.md",
+    "@u44:spiral.md",
+    "@u45:spiral.md",
+    "@u46:spiral.md",
+    "@u47:spiral.md",
+    "@u48:spiral.md",
+    "@u49:spiral.md",
+    "@u50:spiral.md",
+    "@u51:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@me:spiral.md",
+     "@u01:spiral.md",
+     "@u02:spiral.md",
+     "@u03:spiral.md",
+     "@u04:spiral.md",
+     "@u05:spiral.md",
+     "@u06:spiral.md",
+     "@u07:spiral.md",
+     "@u08:spiral.md",
+     "@u09:spiral.md",
+     "@u10:spiral.md",
+     "@u11:spiral.md",
+     "@u12:spiral.md",
+     "@u13:spiral.md",
+     "@u14:spiral.md",
+     "@u15:spiral.md",
+     "@u16:spiral.md",
+     "@u17:spiral.md",
+     "@u18:spiral.md",
+     "@u19:spiral.md",
+     "@u20:spiral.md",
+     "@u21:spiral.md",
+     "@u22:spiral.md",
+     "@u23:spiral.md",
+     "@u24:spiral.md",
+     "@u25:spiral.md",
+     "@u26:spiral.md",
+     "@u27:spiral.md",
+     "@u28:spiral.md",
+     "@u29:spiral.md",
+     "@u30:spiral.md",
+     "@u31:spiral.md",
+     "@u32:spiral.md",
+     "@u33:spiral.md",
+     "@u34:spiral.md",
+     "@u35:spiral.md",
+     "@u36:spiral.md",
+     "@u37:spiral.md",
+     "@u38:spiral.md",
+     "@u39:spiral.md",
+     "@u40:spiral.md",
+     "@u41:spiral.md",
+     "@u42:spiral.md",
+     "@u43:spiral.md",
+     "@u44:spiral.md",
+     "@u45:spiral.md",
+     "@u46:spiral.md",
+     "@u47:spiral.md",
+     "@u48:spiral.md",
+     "@u49:spiral.md",
+     "@u50:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@me:spiral.md",
+      "@u01:spiral.md",
+      "@u02:spiral.md",
+      "@u03:spiral.md",
+      "@u04:spiral.md",
+      "@u05:spiral.md",
+      "@u06:spiral.md",
+      "@u07:spiral.md",
+      "@u08:spiral.md",
+      "@u09:spiral.md",
+      "@u10:spiral.md",
+      "@u11:spiral.md",
+      "@u12:spiral.md",
+      "@u13:spiral.md",
+      "@u14:spiral.md",
+      "@u15:spiral.md",
+      "@u16:spiral.md",
+      "@u17:spiral.md",
+      "@u18:spiral.md",
+      "@u19:spiral.md",
+      "@u20:spiral.md",
+      "@u21:spiral.md",
+      "@u22:spiral.md",
+      "@u23:spiral.md",
+      "@u24:spiral.md",
+      "@u25:spiral.md",
+      "@u26:spiral.md",
+      "@u27:spiral.md",
+      "@u28:spiral.md",
+      "@u29:spiral.md",
+      "@u30:spiral.md",
+      "@u31:spiral.md",
+      "@u32:spiral.md",
+      "@u33:spiral.md",
+      "@u34:spiral.md",
+      "@u35:spiral.md",
+      "@u36:spiral.md",
+      "@u37:spiral.md",
+      "@u38:spiral.md",
+      "@u39:spiral.md",
+      "@u40:spiral.md",
+      "@u41:spiral.md",
+      "@u42:spiral.md",
+      "@u43:spiral.md",
+      "@u44:spiral.md",
+      "@u45:spiral.md",
+      "@u46:spiral.md",
+      "@u47:spiral.md",
+      "@u48:spiral.md",
+      "@u49:spiral.md",
+      "@u50:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@u01:spiral.md",
+     "@u02:spiral.md",
+     "@u03:spiral.md",
+     "@u04:spiral.md",
+     "@u05:spiral.md",
+     "@u06:spiral.md",
+     "@u07:spiral.md",
+     "@u08:spiral.md",
+     "@u09:spiral.md",
+     "@u10:spiral.md",
+     "@u11:spiral.md",
+     "@u12:spiral.md",
+     "@u13:spiral.md",
+     "@u14:spiral.md",
+     "@u15:spiral.md",
+     "@u16:spiral.md",
+     "@u17:spiral.md",
+     "@u18:spiral.md",
+     "@u19:spiral.md",
+     "@u20:spiral.md",
+     "@u21:spiral.md",
+     "@u22:spiral.md",
+     "@u23:spiral.md",
+     "@u24:spiral.md",
+     "@u25:spiral.md",
+     "@u26:spiral.md",
+     "@u27:spiral.md",
+     "@u28:spiral.md",
+     "@u29:spiral.md",
+     "@u30:spiral.md",
+     "@u31:spiral.md",
+     "@u32:spiral.md",
+     "@u33:spiral.md",
+     "@u34:spiral.md",
+     "@u35:spiral.md",
+     "@u36:spiral.md",
+     "@u37:spiral.md",
+     "@u38:spiral.md",
+     "@u39:spiral.md",
+     "@u40:spiral.md",
+     "@u41:spiral.md",
+     "@u42:spiral.md",
+     "@u43:spiral.md",
+     "@u44:spiral.md",
+     "@u45:spiral.md",
+     "@u46:spiral.md",
+     "@u47:spiral.md",
+     "@u48:spiral.md",
+     "@u49:spiral.md",
+     "@u50:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "a name of 256 bytes is left out, one of 255 kept",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:spiral.md",
+    "@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:spiral.md",
+     "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:spiral.md",
+      "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "a list with a non-string names nobody",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     7
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md",
+      7
+     ]
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "notify_users that is not a list",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": "@ann:spiral.md"
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": "@ann:spiral.md"
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "no summary",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": null,
+   "expect": {
+    "summary": null,
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "a summary without notify_users",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "line": "x"
+   },
+   "expect": {
+    "summary": {
+     "line": "x"
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "untouched: a ping narrowed to the movers",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a ping left with nobody becomes a badge",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a ping naming nobody at all becomes a badge",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "line": "x"
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge",
+     "line": "x"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a badge stays a badge",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "badge",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a move before my own write is not answered",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "untouched: a move a pending write answers",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [
+    {
+     "mentions": [],
+     "answers": [
+      "$a2"
+     ]
+    }
+   ],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "touched: a ping is unchanged",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md"
+    ],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a mover who left",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@dan:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@dan:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@dan:spiral.md"
+     ]
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a list with a non-string",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     7
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a mover already awaiting is kept in the summary, not mentioned",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a3",
+     "sender": "@cat:spiral.md",
+     "origin_server_ts": 1003,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 3,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      },
+      "m.mentions": {
+       "user_ids": [
+        "@ann:spiral.md"
+       ]
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [],
+    "answers": [
+     "$a2",
+     "$a3"
+    ]
+   }
+  },
+  {
+   "name": "a summary that is a list is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": "[1]",
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "a summary with a fraction is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": "{\"notify\":\"ping\",\"x\":1.5}",
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "answers are every move after mine",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a3",
+     "sender": "@bob:spiral.md",
+     "origin_server_ts": 1003,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 3,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": null,
+   "expect": {
+    "summary": null,
+    "mentions": [],
+    "answers": [
+     "$a2",
+     "$a3"
+    ]
+   }
+  },
+  {
+   "name": "a move the fold dropped is not a mover",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a3",
+     "sender": "@bob:spiral.md",
+     "origin_server_ts": 1003,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: no summary",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": null,
+   "expect": {
+    "summary": null,
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a mover named twice stays named twice",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@bob:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a pending write's answers leave the other movers",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a3",
+     "sender": "@bob:spiral.md",
+     "origin_server_ts": 1003,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 3,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [
+    {
+     "mentions": [],
+     "answers": [
+      "$a2"
+     ]
+    }
+   ],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md"
+    ],
+    "answers": [
+     "$a3"
+    ]
+   }
+  },
+  {
+   "name": "a second write on the way answers only the new move",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a3",
+     "sender": "@bob:spiral.md",
+     "origin_server_ts": 1003,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 3,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a4",
+     "sender": "@cat:spiral.md",
+     "origin_server_ts": 1004,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 4,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [
+    {
+     "mentions": [],
+     "answers": [
+      "$a2"
+     ]
+    },
+    {
+     "mentions": [],
+     "answers": [
+      "$a3"
+     ]
+    }
+   ],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": null,
+   "expect": {
+    "summary": null,
+    "mentions": [],
+    "answers": [
+     "$a4"
+    ]
+   }
+  },
+  {
+   "name": "a write answers nothing a write on the way already answers",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [
+    {
+     "mentions": [
+      "@ann:spiral.md"
+     ],
+     "answers": [
+      "$a2"
+     ]
+    }
+   ],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": null,
+   "expect": {
+    "summary": null,
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "untouched: a none left with nobody stays none",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "none",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "none"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: a turn left with nobody stays turn",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "turn",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "turn"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "untouched: no notify left with nobody stays without one",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@me:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify_users": [
+     "@bob:spiral.md"
+    ],
+    "line": "x"
+   },
+   "expect": {
+    "summary": {
+     "line": "x"
+    },
+    "mentions": [],
+    "answers": [
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "a name under 255 characters but over 255 bytes is left out",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя:spiral.md",
+     "@ann:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя:spiral.md",
+      "@ann:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "a summary of 32 levels is a summary",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "a": {
+     "a": {
+      "a": {
+       "a": {
+        "a": {
+         "a": {
+          "a": {
+           "a": {
+            "a": {
+             "a": {
+              "a": {
+               "a": {
+                "a": {
+                 "a": {
+                  "a": {
+                   "a": {
+                    "a": {
+                     "a": {
+                      "a": {
+                       "a": {
+                        "a": {
+                         "a": {
+                          "a": {
+                           "a": {
+                            "a": {
+                             "a": {
+                              "a": {
+                               "a": {
+                                "a": {
+                                 "a": {
+                                  "a": {}
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "summary": {
+     "a": {
+      "a": {
+       "a": {
+        "a": {
+         "a": {
+          "a": {
+           "a": {
+            "a": {
+             "a": {
+              "a": {
+               "a": {
+                "a": {
+                 "a": {
+                  "a": {
+                   "a": {
+                    "a": {
+                     "a": {
+                      "a": {
+                       "a": {
+                        "a": {
+                         "a": {
+                          "a": {
+                           "a": {
+                            "a": {
+                             "a": {
+                              "a": {
+                               "a": {
+                                "a": {
+                                 "a": {
+                                  "a": {
+                                   "a": {}
+                                  }
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "mentions": [],
+    "answers": []
+   }
+  },
+  {
+   "name": "a summary of 33 levels is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "a": {
+     "a": {
+      "a": {
+       "a": {
+        "a": {
+         "a": {
+          "a": {
+           "a": {
+            "a": {
+             "a": {
+              "a": {
+               "a": {
+                "a": {
+                 "a": {
+                  "a": {
+                   "a": {
+                    "a": {
+                     "a": {
+                      "a": {
+                       "a": {
+                        "a": {
+                         "a": {
+                          "a": {
+                           "a": {
+                            "a": {
+                             "a": {
+                              "a": {
+                               "a": {
+                                "a": {
+                                 "a": {
+                                  "a": {
+                                   "a": {}
+                                  }
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "a summary with an unsafe integer is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": "{\"notify\":\"ping\",\"n\":9007199254740992}",
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "a summary with a repeated key is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": "{\"notify\":\"ping\",\"notify\":\"badge\"}",
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "a summary that is not JSON is refused",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": "{\"notify\":",
+   "expect": {
+    "refused": "not_a_summary"
+   }
+  },
+  {
+   "name": "untouched: with no move of mine every past actor is a mover",
+   "own": "@me:spiral.md",
+   "actions": [
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a1",
+     "sender": "@ann:spiral.md",
+     "origin_server_ts": 1001,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 1,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    },
+    {
+     "type": "com.spiral.app.action",
+     "event_id": "$a2",
+     "sender": "@bob:spiral.md",
+     "origin_server_ts": 1002,
+     "content": {
+      "m.relates_to": {
+       "rel_type": "m.reference",
+       "event_id": "$post"
+      },
+      "seq": 2,
+      "op": {
+       "incr": {
+        "path": "n",
+        "by": 1
+       }
+      }
+     }
+    }
+   ],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": false,
+   "summary": {
+    "notify": "ping",
+    "notify_users": [
+     "@ann:spiral.md",
+     "@bob:spiral.md",
+     "@cat:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "ping",
+     "notify_users": [
+      "@ann:spiral.md",
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@ann:spiral.md",
+     "@bob:spiral.md"
+    ],
+    "answers": [
+     "$a1",
+     "$a2"
+    ]
+   }
+  },
+  {
+   "name": "touched: a badge still mentions its notify_users",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "badge",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "badge",
+     "notify_users": [
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md"
+    ],
+    "answers": []
+   }
+  },
+  {
+   "name": "touched: a none still mentions its notify_users",
+   "own": "@me:spiral.md",
+   "actions": [],
+   "pending": [],
+   "joined": [
+    "@me:spiral.md",
+    "@ann:spiral.md",
+    "@bob:spiral.md",
+    "@cat:spiral.md"
+   ],
+   "touched": true,
+   "summary": {
+    "notify": "none",
+    "notify_users": [
+     "@bob:spiral.md"
+    ]
+   },
+   "expect": {
+    "summary": {
+     "notify": "none",
+     "notify_users": [
+      "@bob:spiral.md"
+     ]
+    },
+    "mentions": [
+     "@bob:spiral.md"
+    ],
+    "answers": []
+   }
+  }
+ ]
+}

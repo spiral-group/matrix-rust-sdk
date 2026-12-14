@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: a latest event kept across a cache
+// clear is still erased when its sender is ignored, or when it's an invite and
+// the room isn't an invite anymore.
+
 mod builder;
 
 use std::ops::{Deref, DerefMut, Not};
@@ -126,11 +130,43 @@ impl LatestEvent {
 
         trace!(value = ?new_value, ?need_more_events, "Computed a remote `LatestEventValue`");
 
+        // The current value is kept when no new one is computed, e.g. while the
+        // room is being refilled after its cache was cleared because the
+        // ignored user list changed. Some values must not be kept, though.
+        let new_value = match new_value {
+            Some(new_value) => Some(new_value),
+            None => self.must_not_be_kept().await.then(LatestEventValue::default),
+        };
+
         if let Some(new_value) = new_value {
             self.update(new_value).await;
         }
 
         need_more_events
+    }
+
+    /// Whether the current value has no value.
+    pub async fn has_no_value(&self) -> bool {
+        self.current_value.read().await.is_none()
+    }
+
+    /// Whether the current value must be erased rather than kept until a new
+    /// one is computed: a remote event sent by a user the own user ignores, or
+    /// an invite once the room isn't an invite anymore.
+    async fn must_not_be_kept(&self) -> bool {
+        let Some(room) = self.weak_room.get() else {
+            return false;
+        };
+
+        let sender = match self.current_value.read().await.deref() {
+            LatestEventValue::Remote(event) => event.sender(),
+            LatestEventValue::RemoteInvite { .. } => return room.state() != RoomState::Invited,
+            _ => None,
+        };
+
+        sender.is_some_and(|sender| {
+            room.client().subscribe_to_ignore_user_list_changes().get().contains(&sender)
+        })
     }
 
     /// Update the inner latest event value, based on the send queue

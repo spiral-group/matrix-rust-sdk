@@ -13,7 +13,9 @@
 // limitations under the License.
 //
 // Modified by the Spiral authors, 2026: a call membership change is never a
-// latest event.
+// latest event; tests of how a latest event state type
+// (`ClientBuilder::latest_event_state_types`) and a latest event message type
+// (`ClientBuilder::latest_event_message_types`) reach the room list.
 
 use matrix_sdk::{Client, Room, latest_events::LocalLatestEventValue};
 use matrix_sdk_base::latest_event::LatestEventValue as BaseLatestEventValue;
@@ -201,7 +203,9 @@ mod tests {
     };
 
     use super::{
-        super::{MsgLikeContent, MsgLikeKind, TimelineItemContent},
+        super::{
+            AnyOtherStateEventContentChange, MsgLikeContent, MsgLikeKind, TimelineItemContent,
+        },
         BaseLatestEventValue, LatestEventValue, LatestEventValueLocalState, TimelineDetails,
     };
 
@@ -249,6 +253,84 @@ mod tests {
                 }
             );
         })
+    }
+
+    /// SPIRAL: a state event of a latest event state type, once the SDK takes
+    /// it as the latest event, reaches the apps as a custom state change with
+    /// its type, so they can draw its line.
+    #[async_test]
+    async fn test_remote_latest_event_state_type() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server.sync_room(&client, JoinedRoomBuilder::new(room_id!("!r0"))).await;
+        let agent = "@agent-a:matrix.org";
+
+        let base_value = BaseLatestEventValue::Remote(RemoteLatestEventValue::from_plaintext(
+            ruma::serde::Raw::new(&serde_json::json!({
+                "type": "org.example.status",
+                "event_id": "$status",
+                "sender": agent,
+                "state_key": agent,
+                "origin_server_ts": 42,
+                "content": { "status": "on" }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        ));
+        let value =
+            LatestEventValue::from_base_latest_event_value(base_value, &room, &client).await;
+
+        assert_matches!(value, LatestEventValue::Remote { sender, content, .. } => {
+            assert_eq!(sender, agent);
+            assert_matches!(content, TimelineItemContent::OtherState(state) => {
+                assert_eq!(state.state_key(), agent);
+                assert_matches!(
+                    state.content(),
+                    AnyOtherStateEventContentChange::_Custom { event_type } => {
+                        assert_eq!(event_type, "org.example.status");
+                    }
+                );
+            });
+        });
+    }
+
+    /// SPIRAL: a message-like event of a latest event message type, once the
+    /// SDK takes it as the latest event, reaches the apps as an `Other`
+    /// message-like with its type, so they can draw its line.
+    #[async_test]
+    async fn test_remote_latest_event_message_type() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server.sync_room(&client, JoinedRoomBuilder::new(room_id!("!r0"))).await;
+        let sender = "@ann:matrix.org";
+
+        let base_value = BaseLatestEventValue::Remote(RemoteLatestEventValue::from_plaintext(
+            ruma::serde::Raw::new(&serde_json::json!({
+                "type": "org.example.move",
+                "event_id": "$move",
+                "sender": sender,
+                "origin_server_ts": 42,
+                "content": {
+                    "m.relates_to": { "rel_type": "m.reference", "event_id": "$post" },
+                    "line": "Ann moved"
+                }
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        ));
+        let value =
+            LatestEventValue::from_base_latest_event_value(base_value, &room, &client).await;
+
+        assert_matches!(value, LatestEventValue::Remote { timestamp, sender: received_sender, content, .. } => {
+            assert_eq!(u64::from(timestamp.get()), 42u64);
+            assert_eq!(received_sender, sender);
+            assert_matches!(
+                content,
+                TimelineItemContent::MsgLike(MsgLikeContent { kind: MsgLikeKind::Other(other), .. }) => {
+                    assert_eq!(other.event_type().to_string(), "org.example.move");
+                }
+            );
+        });
     }
 
     #[async_test]

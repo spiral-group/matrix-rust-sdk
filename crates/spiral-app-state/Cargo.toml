@@ -1,0 +1,25 @@
+# Spiral: not a crate of the upstream project.
+
+[package]
+name = "spiral-app-state"
+description = "The state fold of Spiral's Interactive Posts"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+spiral-app-artifact = { path = "../spiral-app-artifact" }
+spiral-json = { path = "../spiral-json" }
+unicode-segmentation.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+proptest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

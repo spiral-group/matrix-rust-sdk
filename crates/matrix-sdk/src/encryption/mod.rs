@@ -13,6 +13,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: every key upload is computed from the
+// Olm machine's state when it is sent, one at a time, so a new device's keys go
+// up once.
+
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
 
@@ -21,7 +25,7 @@ use std::{collections::BTreeSet, ops::Deref};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{Cursor, Read, Write},
-    iter,
+    iter, mem,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -42,7 +46,7 @@ use matrix_sdk_base::{
     StateStoreDataKey, StateStoreDataValue,
     cross_process_lock::{AcquireCrossProcessLockFn, CrossProcessLock, CrossProcessLockError},
     crypto::{
-        CrossSigningBootstrapRequests, OlmMachine,
+        CrossSigningBootstrapRequests, OlmMachine, UncommittedCrossSigningReset,
         store::{
             LockableCryptoStore, SecretImportError,
             types::{RoomKeyBundleInfo, RoomKeyInfo},
@@ -62,10 +66,7 @@ use ruma::{
     DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
     api::{
         client::{
-            keys::{
-                get_keys, upload_keys, upload_signatures::v3::Request as UploadSignaturesRequest,
-                upload_signing_keys::v3::Request as UploadSigningKeysRequest,
-            },
+            keys::{get_keys, upload_keys, upload_signing_keys},
             message::send_message_event,
             to_device::send_event_to_device::v3::{
                 Request as RumaToDeviceRequest, Response as ToDeviceResponse,
@@ -332,33 +333,29 @@ pub enum VerificationState {
 /// of authentication the user needs to complete before the upload might be
 /// continued.
 ///
+/// Not to be confused with [`UncommittedCrossSigningReset`], the internal
+/// struct used by the [`OlmMachine`] to track the cross-signing reset process
+/// this struct is a wrapper around.
+///
 /// More info can be found in the [spec].
 ///
 /// [spec]: https://spec.matrix.org/v1.11/client-server-api/#post_matrixclientv3keysdevice_signingupload
 #[derive(Debug)]
 pub struct CrossSigningResetHandle {
     client: Client,
-    upload_request: UploadSigningKeysRequest,
-    signatures_request: UploadSignaturesRequest,
+    inner: Mutex<Option<UncommittedCrossSigningReset>>,
     auth_type: CrossSigningResetAuthType,
     is_cancelled: Mutex<bool>,
 }
 
 impl CrossSigningResetHandle {
     /// Set up a new `CrossSigningResetHandle`.
-    pub fn new(
+    pub(crate) fn new(
         client: Client,
-        upload_request: UploadSigningKeysRequest,
-        signatures_request: UploadSignaturesRequest,
+        inner: UncommittedCrossSigningReset,
         auth_type: CrossSigningResetAuthType,
     ) -> Self {
-        Self {
-            client,
-            upload_request,
-            signatures_request,
-            auth_type,
-            is_cancelled: Mutex::new(false),
-        }
+        Self { client, inner: Mutex::new(Some(inner)), auth_type, is_cancelled: Mutex::new(false) }
     }
 
     /// Get the [`CrossSigningResetAuthType`] this cross-signing reset process
@@ -370,25 +367,46 @@ impl CrossSigningResetHandle {
     /// Continue the cross-signing reset by either waiting for the
     /// authentication to be done on the side of the OAuth 2.0 server or by
     /// providing additional [`AuthData`] the homeserver requires.
-    pub async fn auth(&self, auth: AuthData) -> Result<()> {
+    ///
+    /// Returns `true` if this call completed the reset. Returns `false` if the
+    /// reset was cancelled or if a concurrent call completed it instead, in
+    /// which case no new identity was uploaded by this call.
+    pub async fn auth(&self, auth: AuthData) -> Result<bool> {
         // Poll to see whether the reset has been authorized twice per second.
         const RETRY_EVERY: Duration = Duration::from_millis(500);
 
         // Give up after two minutes of polling.
         const TIMEOUT: Duration = Duration::from_mins(2);
 
-        timeout(
-            async {
-                let mut upload_request = self.upload_request.clone();
-                upload_request.auth = Some(auth);
+        // If someone else has already completed the cross-signing reset before
+        // we've even started, then we have nothing to do.
+        if *self.is_cancelled.lock().await || self.inner.lock().await.is_none() {
+            return Ok(false);
+        }
 
+        let mut upload_signing_keys_req: upload_signing_keys::v3::Request = {
+            let inner = self.inner.lock().await;
+            // Make sure that we don't continue with the reset if someone else
+            // has already completed it.
+            let Some(handle) = inner.as_ref() else {
+                return Ok(false);
+            };
+            handle.upload_signing_keys_req().into()
+        };
+        upload_signing_keys_req.auth = Some(auth);
+
+        let signing_keys_uploaded = timeout(
+            async {
                 debug!(
                     "Repeatedly PUTting to keys/device_signing/upload until it works \
                     or we hit a permanent failure."
                 );
-                while let Err(e) = self.client.send(upload_request.clone()).await {
-                    if *self.is_cancelled.lock().await {
-                        return Ok(());
+                while let Err(e) = self.client.send(upload_signing_keys_req.clone()).await {
+                    // If the cross-signing reset has been cancelled or if
+                    // someone else has already completed
+                    // it, then we have nothing to do.
+                    if *self.is_cancelled.lock().await || self.inner.lock().await.is_none() {
+                        return Ok(false);
                     }
 
                     match e.as_uiaa_response() {
@@ -411,9 +429,7 @@ impl CrossSigningResetHandle {
                     sleep(RETRY_EVERY).await;
                 }
 
-                self.client.send(self.signatures_request.clone()).await?;
-
-                Ok(())
+                Ok(true)
             },
             TIMEOUT,
         )
@@ -423,11 +439,41 @@ impl CrossSigningResetHandle {
             Err(Error::Timeout)
         })?;
 
-        if let Some(olm) = self.client.olm_machine().await.as_ref() {
-            self.client.encryption().query_own_keys(olm).await;
+        // We must not continue with the reset if the signing keys weren't
+        // uploaded, since would leave the client and the server in an
+        // inconsistent state.
+        if !signing_keys_uploaded {
+            return Ok(false);
         }
 
-        Ok(())
+        // Make sure that we don't continue with the reset if someone else has
+        // already completed it.
+        let mut guard = self.inner.lock().await;
+        let Some(handle) = mem::take(&mut *guard) else {
+            return Ok(false);
+        };
+
+        let upload_signatures_req = handle.commit().await?;
+
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+
+        // Upload the signatures before any device keys. A failed device keys
+        // upload is retried after the next sync, while a failed signatures
+        // upload would not be retried.
+        self.client.send(upload_signatures_req).await?;
+
+        if let Some((_, request)) = olm.upload_device_keys().await? {
+            self.client.send_outgoing_request(request.into()).await?;
+        }
+
+        // Query our own device keys since we just updated them.
+        self.client.encryption().query_own_keys(olm).await;
+
+        // We've already replaced `guard` with `None` above, so we don't need to
+        // tidy that up now.
+
+        Ok(true)
     }
 
     /// Cancel the ongoing identity reset process
@@ -746,31 +792,47 @@ impl Client {
         Ok(())
     }
 
-    /// Upload the E2E encryption keys.
+    /// Upload the E2E encryption keys that the account has to upload now.
     ///
     /// This uploads the long lived device keys as well as the required amount
     /// of one-time keys.
     ///
-    /// # Panics
+    /// The request is computed here, one upload at a time, rather than taken
+    /// from an earlier [`OlmMachine::outgoing_requests()`] or cross-signing
+    /// bootstrap. Two uploads computed at different times can carry two
+    /// versions of the device keys: the encryption sync's, computed before the
+    /// cross-signing identity existed, without the self-signature, and the
+    /// bootstrap's with it. The server keeps whichever lands last, and Synapse
+    /// skips the bootstrap's separate signature upload when the version it
+    /// stores already carries the self-signature, so the sync's older upload
+    /// landing last left the device unsigned for good. Under the lock, each of
+    /// this client's uploads is computed from what the previous one left, so it
+    /// no longer sends the device keys twice; an upload that failed or timed
+    /// out here after it left can still reach the server after the next one.
     ///
-    /// Panics if the client isn't logged in, or if no encryption keys need to
-    /// be uploaded.
-    #[instrument(skip(self, request))]
-    pub(crate) async fn keys_upload(
-        &self,
-        request_id: &TransactionId,
-        request: &upload_keys::v3::Request,
-    ) -> Result<upload_keys::v3::Response> {
+    /// Returns `None` when nothing was left to upload.
+    ///
+    /// [`OlmMachine::outgoing_requests()`]: matrix_sdk_base::crypto::OlmMachine::outgoing_requests
+    #[instrument(skip(self))]
+    pub(crate) async fn keys_upload(&self) -> Result<Option<upload_keys::v3::Response>> {
+        let olm = self.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        let _lock = self.locks().keys_upload_lock.lock().await;
+
+        let Some((request_id, request)) = olm.upload_device_keys().await? else {
+            return Ok(None);
+        };
+
         debug!(
             device_keys = request.device_keys.is_some(),
             one_time_key_count = request.one_time_keys.len(),
             "Uploading public encryption keys",
         );
 
-        let response = self.send(request.clone()).await?;
-        self.mark_request_as_sent(request_id, &response).await?;
+        let response = self.send(request).await?;
+        olm.mark_request_as_sent(&request_id, &response).await?;
 
-        Ok(response)
+        Ok(Some(response))
     }
 
     pub(crate) async fn room_send_helper(
@@ -827,8 +889,10 @@ impl Client {
             AnyOutgoingRequest::KeysQuery(request) => {
                 self.keys_query(r.request_id(), request.device_keys.clone()).await?;
             }
-            AnyOutgoingRequest::KeysUpload(request) => {
-                let response = self.keys_upload(r.request_id(), request).await;
+            AnyOutgoingRequest::KeysUpload(_) => {
+                // The keys are computed again when they are sent; see
+                // `keys_upload`.
+                let response = self.keys_upload().await;
 
                 if let Err(e) = &response {
                     match e.as_client_api_error() {
@@ -1594,17 +1658,14 @@ impl Encryption {
             upload_signatures_req,
         } = olm.bootstrap_cross_signing(false).await?;
 
-        let upload_signing_keys_req = assign!(UploadSigningKeysRequest::new(), {
-            auth: auth_data,
-            master_key: upload_signing_keys_req.master_key.map(|c| c.to_raw()),
-            self_signing_key: upload_signing_keys_req.self_signing_key.map(|c| c.to_raw()),
-            user_signing_key: upload_signing_keys_req.user_signing_key.map(|c| c.to_raw()),
-        });
+        let mut upload_signing_keys_req: upload_signing_keys::v3::Request =
+            upload_signing_keys_req.into();
+        upload_signing_keys_req.auth = auth_data;
 
         if let Some(req) = upload_keys_req {
             self.client.send_outgoing_request(req).await?;
         }
-        self.client.send(upload_signing_keys_req).await?;
+        self.client.send::<upload_signing_keys::v3::Request>(upload_signing_keys_req).await?;
         self.client.send(upload_signatures_req).await?;
         self.query_own_keys(olm).await;
 
@@ -1648,38 +1709,34 @@ impl Encryption {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
 
-        let CrossSigningBootstrapRequests {
-            upload_keys_req,
-            upload_signing_keys_req,
-            upload_signatures_req,
-        } = olm.bootstrap_cross_signing(true).await?;
+        let handle = olm.reset_cross_signing().await?;
 
-        let upload_signing_keys_req = assign!(UploadSigningKeysRequest::new(), {
-            auth: None,
-            master_key: upload_signing_keys_req.master_key.map(|c| c.to_raw()),
-            self_signing_key: upload_signing_keys_req.self_signing_key.map(|c| c.to_raw()),
-            user_signing_key: upload_signing_keys_req.user_signing_key.map(|c| c.to_raw()),
-        });
-
-        if let Some(req) = upload_keys_req {
-            self.client.send_outgoing_request(req).await?;
-        }
-
-        if let Err(error) = self.client.send(upload_signing_keys_req.clone()).await {
+        // Upload the signing keys first, since if the user bails out of the
+        // reset flow, we don't want to have overwritten our identity in
+        // the store.
+        if let Err(error) = self
+            .client
+            .send::<upload_signing_keys::v3::Request>(handle.upload_signing_keys_req().into())
+            .await
+        {
             if let Ok(Some(auth_type)) = CrossSigningResetAuthType::new(&error) {
                 let client = self.client.clone();
 
-                Ok(Some(CrossSigningResetHandle::new(
-                    client,
-                    upload_signing_keys_req,
-                    upload_signatures_req,
-                    auth_type,
-                )))
+                Ok(Some(CrossSigningResetHandle::new(client, handle, auth_type)))
             } else {
                 Err(error.into())
             }
         } else {
+            // Once the signing keys are uploaded, we can commit the reset and
+            // upload the signatures, followed by any pending device keys. The
+            // signatures go first, since a failed device keys upload is retried
+            // after the next sync, while a failed signatures upload is not.
+            let upload_signatures_req = handle.commit().await?;
             self.client.send(upload_signatures_req).await?;
+
+            if let Some((_, request)) = olm.upload_device_keys().await? {
+                self.client.send_outgoing_request(request.into()).await?;
+            }
             self.query_own_keys(olm).await;
 
             Ok(None)
@@ -2260,16 +2317,13 @@ impl Encryption {
     /// method will ensure that other devices see our own device as an
     /// end-to-end encryption enabled one.
     ///
-    /// **Warning**: Do not use this method if we're already calling
-    /// [`Client::send_outgoing_request()`]. This method is intended for
-    /// explicitly uploading the device keys before starting a sync.
+    /// It goes through [`Client::keys_upload`], which computes the upload when
+    /// it is sent, one at a time, so it may run beside
+    /// [`Client::send_outgoing_request()`].
     pub(crate) async fn ensure_device_keys_upload(&self) -> Result<()> {
-        let olm = self.client.olm_machine().await;
-        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
-
-        if let Some((request_id, request)) = olm.upload_device_keys().await? {
-            self.client.keys_upload(&request_id, &request).await?;
-
+        if self.client.keys_upload().await?.is_some() {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
             let (request_id, request) = olm.query_keys_for_users([olm.user_id()]);
             self.client.keys_query(&request_id, request.device_keys).await?;
         }
@@ -2731,6 +2785,172 @@ mod tests {
         // Re-taking the lock doesn't update the olm machine.
         let after_taking_lock_second_time = client.olm_machine().await.as_ref().unwrap().clone();
         assert!(after_taking_lock_first_time.same_as(&after_taking_lock_second_time));
+    }
+
+    /// The encryption sync and the cross-signing bootstrap both upload the keys
+    /// of a new device. When the sync's upload, computed before the
+    /// cross-signing identity existed, is still on its way while the bootstrap
+    /// uploads the device keys again with the new self-signature inline, the
+    /// server receives two versions of the device. Synapse then stores the
+    /// self-signature only inline, in the bootstrap's version, and the sync's
+    /// older version, landing last, erases it: the device stays unverified for
+    /// good. The device keys must go up once.
+    #[async_test]
+    async fn test_bootstrap_does_not_upload_device_keys_beside_a_pending_upload() {
+        use std::time::Duration;
+
+        use matrix_sdk_common::executor::spawn;
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+
+        let uploads = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorded = uploads.clone();
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/v3/keys/upload"))
+            .respond_with(move |request: &Request| {
+                let mut uploads = recorded.lock().unwrap();
+                uploads.push(request.body_json().unwrap());
+                // The first upload is slow, so that the bootstrap runs while it
+                // is on its way. A delay rather than a hold: the mock server
+                // answers on one thread, so holding this answer would also stop
+                // it from receiving the bootstrap's upload,
+                // which is what the test looks for.
+                let delay =
+                    if uploads.len() == 1 { Duration::from_millis(500) } else { Duration::ZERO };
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "one_time_key_counts": { "signed_curve25519": 50 } }))
+                    .set_delay(delay)
+            })
+            .mount(server.server())
+            .await;
+        server.mock_upload_cross_signing_keys().ok().mount().await;
+        // The separate signature upload must still go: it is what keeps the
+        // device signed when its keys went up without the self-signature.
+        server.mock_upload_cross_signing_signatures().ok().expect(1).mount().await;
+        server.mock_query_keys().ok().mount().await;
+
+        // The encryption sync starts uploading the keys of the new device.
+        let sync = {
+            let client = client.clone();
+            spawn(async move { client.send_outgoing_requests().await })
+        };
+        while uploads.lock().unwrap().is_empty() {
+            matrix_sdk_common::sleep::sleep(Duration::from_millis(5)).await;
+        }
+
+        // The bootstrap creates the cross-signing identity meanwhile.
+        client.encryption().bootstrap_cross_signing(None).await.unwrap();
+        sync.await.unwrap().unwrap();
+
+        let uploads = uploads.lock().unwrap();
+        let with_device_keys = uploads.iter().filter(|u| u.get("device_keys").is_some()).count();
+        assert_eq!(
+            with_device_keys, 1,
+            "the device keys went up {with_device_keys} times: {uploads:#?}"
+        );
+    }
+
+    /// The mirror case: the bootstrap's upload, with the self-signature, is on
+    /// its way when the encryption sync sends a key upload it computed before
+    /// the cross-signing identity existed. That older, unsigned version must
+    /// not go up after the signed one.
+    #[async_test]
+    async fn test_stale_key_upload_does_not_go_up_after_the_bootstraps() {
+        use std::sync::mpsc;
+
+        use matrix_sdk_base::crypto::types::requests::AnyOutgoingRequest;
+        use matrix_sdk_common::executor::spawn;
+        use tokio::sync::Notify;
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+
+        let uploads = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorded = uploads.clone();
+        let first_upload_arrived = Arc::new(Notify::new());
+        let arrived = first_upload_arrived.clone();
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/v3/keys/upload"))
+            .respond_with(move |request: &Request| {
+                let first = {
+                    let mut uploads = recorded.lock().unwrap();
+                    uploads.push(request.body_json().unwrap());
+                    uploads.len() == 1
+                };
+                if first {
+                    // Held until the test releases it: the mock server's own
+                    // thread waits here, the client doesn't.
+                    arrived.notify_one();
+                    let _ = held.lock().unwrap().recv();
+                }
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "one_time_key_counts": { "signed_curve25519": 50 } }))
+            })
+            .mount(server.server())
+            .await;
+        server.mock_upload_cross_signing_keys().ok().mount().await;
+        server.mock_upload_cross_signing_signatures().ok().expect(1).mount().await;
+        server.mock_query_keys().ok().mount().await;
+
+        // The sync's key upload, computed before the bootstrap: unsigned.
+        let stale = client
+            .olm_machine()
+            .await
+            .as_ref()
+            .unwrap()
+            .outgoing_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| matches!(r.request(), AnyOutgoingRequest::KeysUpload(_)))
+            .expect("a new device has keys to upload");
+
+        // The bootstrap's upload reaches the server and is held there.
+        let bootstrap = {
+            let client = client.clone();
+            spawn(async move { client.encryption().bootstrap_cross_signing(None).await })
+        };
+        first_upload_arrived.notified().await;
+
+        // The sync sends what it computed earlier. Its future is polled here,
+        // by the test, until it can't go on: with the lock it is parked
+        // on `keys_upload_lock`, which the bootstrap holds; without it,
+        // it would already have computed its upload while the
+        // bootstrap's is unanswered, and sent it. Only then is the
+        // bootstrap's upload answered, so the outcome doesn't depend on
+        // how the runtime schedules the two.
+        let mut sync = std::pin::pin!(client.send_outgoing_request(stale));
+        assert!(futures_util::poll!(&mut sync).is_pending(), "the sync didn't wait for anything");
+
+        release.send(()).unwrap();
+        bootstrap.await.unwrap().unwrap();
+        sync.await.unwrap();
+
+        let uploads = uploads.lock().unwrap();
+        let with_device_keys: Vec<_> =
+            uploads.iter().filter(|u| u.get("device_keys").is_some()).collect();
+        assert_eq!(
+            with_device_keys.len(),
+            1,
+            "the device keys went up {} times: {uploads:#?}",
+            with_device_keys.len()
+        );
+        let signers = with_device_keys[0]["device_keys"]["signatures"]
+            [client.user_id().unwrap().as_str()]
+        .as_object()
+        .unwrap()
+        .len();
+        assert_eq!(
+            signers, 2,
+            "the one upload of the device keys is the bootstrap's, signed by the device and the self-signing key"
+        );
     }
 
     #[async_test]

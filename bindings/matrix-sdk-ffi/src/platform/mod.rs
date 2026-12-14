@@ -1,3 +1,6 @@
+// Modified by the Spiral authors, 2026: the spiral_platform log target; the
+// OAuth target held at INFO.
+
 // Copyright 2025 The Matrix.org Foundation C.I.C.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -345,6 +348,10 @@ enum LogTarget {
 
     // SDK search modules
     MatrixSdkSearch,
+
+    // Spiral (R1): the platform sync. No global level is set, so a target
+    // that isn't listed logs nothing.
+    SpiralPlatform,
 }
 
 impl LogTarget {
@@ -378,6 +385,7 @@ impl LogTarget {
             LogTarget::MatrixSdkUiTimeline => "matrix_sdk_ui::timeline",
             LogTarget::MatrixSdkUiNotificationClient => "matrix_sdk_ui::notification_client",
             LogTarget::MatrixSdkSearch => "matrix_sdk_search",
+            LogTarget::SpiralPlatform => "spiral_platform",
         }
     }
 }
@@ -390,7 +398,9 @@ const DEFAULT_TARGET_LOG_LEVELS: &[(LogTarget, LogLevel)] = &[
     (LogTarget::MatrixSdkCrypto, LogLevel::Debug),
     (LogTarget::MatrixSdkCryptoIdentitiesManager, LogLevel::Info),
     (LogTarget::MatrixSdkCryptoAccount, LogLevel::Trace),
-    (LogTarget::MatrixSdkOauth, LogLevel::Trace),
+    // Spiral: INFO, not TRACE. At TRACE the token refresh writes SHA-256
+    // digests of the tokens, which link sessions across log files.
+    (LogTarget::MatrixSdkOauth, LogLevel::Info),
     (LogTarget::MatrixSdkHttpClient, LogLevel::Debug),
     (LogTarget::MatrixSdkSlidingSync, LogLevel::Info),
     (LogTarget::MatrixSdkBaseSlidingSync, LogLevel::Info),
@@ -407,6 +417,8 @@ const DEFAULT_TARGET_LOG_LEVELS: &[(LogTarget, LogLevel)] = &[
     (LogTarget::MatrixSdkUiNotificationClient, LogLevel::Info),
     (LogTarget::MatrixSdkBaseResponseProcessors, LogLevel::Info),
     (LogTarget::MatrixSdkSearch, LogLevel::Info),
+    // Spiral (R1).
+    (LogTarget::SpiralPlatform, LogLevel::Info),
 ];
 
 const IMMUTABLE_LOG_TARGETS: &[LogTarget] = &[
@@ -415,6 +427,9 @@ const IMMUTABLE_LOG_TARGETS: &[LogTarget] = &[
     LogTarget::MatrixSdkFfi,                    // Too verbose
     LogTarget::MatrixSdkCommonCrossProcessLock, // Too verbose
     LogTarget::MatrixSdkBaseStoreAmbiguityMap,  // Too verbose
+    // Spiral: token digests below INFO, so no global level, pack or extra
+    // target opens it.
+    LogTarget::MatrixSdkOauth,
 ];
 
 /// A log pack can be used to set the trace log level for a group of multiple
@@ -670,6 +685,17 @@ fn build_tracing_filter(config: &TracingConfiguration) -> String {
 
     // Finally append the extra targets requested by the client.
     for target in &config.extra_targets {
+        // Spiral: an extra target naming an immutable target, or a child of
+        // one, would out-specify its fixed level (the OAuth target's included),
+        // so it is left out.
+        let names_immutable_target = IMMUTABLE_LOG_TARGETS.iter().any(|immutable| {
+            target
+                .strip_prefix(immutable.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        });
+        if names_immutable_target {
+            continue;
+        }
         filters.push(format!("{}={}", target, config.log_level.as_str()));
     }
 
@@ -836,7 +862,7 @@ mod tests {
             matrix_sdk_crypto=debug,
             matrix_sdk_crypto::identities::manager=info,
             matrix_sdk_crypto::olm::account=trace,
-            matrix_sdk::authentication::oauth=trace,
+            matrix_sdk::authentication::oauth=info,
             matrix_sdk::http_client=debug,
             matrix_sdk::sliding_sync=info,
             matrix_sdk_base::sliding_sync=info,
@@ -853,6 +879,7 @@ mod tests {
             matrix_sdk_ui::notification_client=info,
             matrix_sdk_base::response_processors=info,
             matrix_sdk_search=info,
+            spiral_platform=info,
             super_duper_app=error"#
                 .split('\n')
                 .map(|s| s.trim())
@@ -885,7 +912,7 @@ mod tests {
             matrix_sdk_crypto=trace,
             matrix_sdk_crypto::identities::manager=trace,
             matrix_sdk_crypto::olm::account=trace,
-            matrix_sdk::authentication::oauth=trace,
+            matrix_sdk::authentication::oauth=info,
             matrix_sdk::http_client=trace,
             matrix_sdk::sliding_sync=trace,
             matrix_sdk_base::sliding_sync=trace,
@@ -902,6 +929,7 @@ mod tests {
             matrix_sdk_ui::notification_client=trace,
             matrix_sdk_base::response_processors=trace,
             matrix_sdk_search=trace,
+            spiral_platform=trace,
             super_duper_app=trace,
             some_other_span=trace"#
                 .split('\n')
@@ -935,7 +963,7 @@ mod tests {
             matrix_sdk_crypto=debug,
             matrix_sdk_crypto::identities::manager=info,
             matrix_sdk_crypto::olm::account=trace,
-            matrix_sdk::authentication::oauth=trace,
+            matrix_sdk::authentication::oauth=info,
             matrix_sdk::http_client=debug,
             matrix_sdk::sliding_sync=info,
             matrix_sdk_base::sliding_sync=info,
@@ -952,6 +980,7 @@ mod tests {
             matrix_sdk_ui::notification_client=info,
             matrix_sdk_base::response_processors=info,
             matrix_sdk_search=info,
+            spiral_platform=info,
             super_duper_app=info"#
                 .split('\n')
                 .map(|s| s.trim())
@@ -978,5 +1007,109 @@ mod tests {
 
         assert!(filter.contains("matrix_sdk::event_cache::back_pagination_queue=trace"));
         assert!(filter.contains("matrix_sdk::event_cache=info"));
+    }
+
+    // Spiral: at TRACE the token refresh in `matrix_sdk::authentication::oauth`
+    // writes SHA-256 digests of the tokens, which link sessions across log
+    // files, so no configuration an app can pass may open that target or a
+    // child of it past INFO. Pins it against an upstream sync.
+    #[test]
+    fn test_oauth_target_never_logs_below_info() {
+        use super::{DEFAULT_TARGET_LOG_LEVELS, LogLevel, LogTarget};
+
+        const OAUTH: &str = "matrix_sdk::authentication::oauth";
+
+        let default_level = DEFAULT_TARGET_LOG_LEVELS
+            .iter()
+            .find(|(target, _)| *target == LogTarget::MatrixSdkOauth)
+            .map(|(_, level)| *level)
+            .expect("the OAuth target has a default level");
+        assert!(
+            default_level <= LogLevel::Info,
+            "the OAuth target's default level is {}",
+            default_level.as_str()
+        );
+
+        let all_packs = || {
+            vec![
+                TraceLogPacks::EventCache,
+                TraceLogPacks::BackPagination,
+                TraceLogPacks::SendQueue,
+                TraceLogPacks::Timeline,
+                TraceLogPacks::NotificationClient,
+                TraceLogPacks::SyncProfiling,
+                TraceLogPacks::LatestEvents,
+                TraceLogPacks::Search,
+            ]
+        };
+        // No pack, every pack, and each pack alone.
+        let pack_sets = || {
+            let mut sets: Vec<Vec<TraceLogPacks>> = vec![Vec::new(), all_packs()];
+            sets.extend(all_packs().into_iter().map(|pack| vec![pack]));
+            sets
+        };
+        // The app's own target, and extra targets that name the OAuth target
+        // or a child of it.
+        let extra_target_sets = || {
+            vec![
+                vec!["super_duper_app".to_owned()],
+                vec![
+                    "super_duper_app".to_owned(),
+                    OAUTH.to_owned(),
+                    format!("{OAUTH}::cross_process"),
+                    format!("{OAUTH}::qrcode"),
+                ],
+            ]
+        };
+
+        for log_level in
+            [LogLevel::Error, LogLevel::Warn, LogLevel::Info, LogLevel::Debug, LogLevel::Trace]
+        {
+            for extra_targets in extra_target_sets() {
+                for trace_log_packs in pack_sets() {
+                    let config = super::TracingConfiguration {
+                        log_level,
+                        trace_log_packs,
+                        extra_targets: extra_targets.clone(),
+                        write_to_stdout_or_system: true,
+                        write_to_files: None,
+                        #[cfg(feature = "sentry")]
+                        sentry_config: None,
+                    };
+
+                    let filter = build_tracing_filter(&config);
+
+                    let directives: Vec<(&str, &str)> = filter
+                        .split(',')
+                        .map(|directive| {
+                            directive.split_once('=').expect("every directive names a level")
+                        })
+                        .collect();
+                    let oauth_directives: Vec<&(&str, &str)> = directives
+                        .iter()
+                        .filter(|(target, _)| {
+                            *target == OAUTH || target.starts_with(&format!("{OAUTH}::"))
+                        })
+                        .collect();
+
+                    assert!(
+                        !oauth_directives.is_empty(),
+                        "the OAuth target is missing at global {}: {filter}",
+                        log_level.as_str()
+                    );
+                    for (target, level) in oauth_directives {
+                        assert!(
+                            matches!(*level, "error" | "warn" | "info"),
+                            "{target}={level} at global {}: {filter}",
+                            log_level.as_str()
+                        );
+                    }
+                    assert!(
+                        directives.iter().any(|(target, _)| *target == "super_duper_app"),
+                        "the app's own extra target is kept: {filter}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,686 @@
+{
+ "about": "Golden vectors of a published post's edit: the `m.room.message` content Room.spiral_post_edit_content returns for an Interactive Post, which both apps send through Room.send_raw_returning_event_id, so an encryption refusal reaches the person and «Updated» is said only after the real send (agreed by iOS and Android 2026-12-10). The method builds it with the SDK's make_edit_event, as Element's timeline.edit does, so it also checks the post: read from the event cache or the server, sent by the person, an original m.room.message (the review of 896d74b2e). Written by an independent Python from the rule (ruma's make_replacement of the content spiral_post_content_json builds), not computed by the code under test. They run in the SDK's cargo test, through the FFI method against a mock server that serves the person's own post; the apps call the method and map its refusals, and run no copy of the rule.",
+ "format": {
+  "edit": "Call Room.spiral_post_edit_content with `post` (an InteractivePostContent), `file_json` (a string, or a list of parts concatenated in order: {\"text\": s}, {\"repeat\": s, \"count\": n} = s n times) and `event_id`, in a room where `event_id` is the caller's own original post. `expect` is one of: {content, text}: the edit built, `content` equal as JSON and `text` byte for byte (compact, keys sorted, `/` as `\\/`, non-ASCII as is); {bytes}: built, its text that many UTF-8 bytes; {refusal}: refused with `invalid_event_id` (an event ID ruma's EventId::parse refuses; read first), `not_a_post` (what spiral_post_content_json refuses other than for size) or `too_large` (the post's content or the edit past max_post_content_bytes, the most that fits a homeserver's event once encrypted); these three are refused before the event is read. `m.new_content` is spiral_post_content_json(post, file_json) exactly; the fallback is that content with `body` `* ` then the body; `m.relates_to` is {rel_type: m.replace, event_id}; no `m.mentions`, since a post carries none. What the read of the event can refuse (not_found, read_failed, not_author, redacted, not_editable) is the SDK's tests', not these vectors'."
+ },
+ "limits": {
+  "max_post_content_bytes": 46031
+ },
+ "edit": [
+  {
+   "name": "a plain edit",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* Scoreboard",
+     "app_id": "gen-abc",
+     "runtime": "1",
+     "title": "Scoreboard",
+     "aspect": "1:1",
+     "state_channel": "matrix",
+     "sha256": "ab12",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "Scoreboard",
+      "app_id": "gen-abc",
+      "runtime": "1",
+      "title": "Scoreboard",
+      "aspect": "1:1",
+      "state_channel": "matrix",
+      "sha256": "ab12",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg"
+     }
+    },
+    "text": "{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"* Scoreboard\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"Scoreboard\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"},\"m.relates_to\":{\"event_id\":\"$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"}"
+   }
+  },
+  {
+   "name": "an edit with a non-ASCII title",
+   "note": "non-ASCII is written as it is, never as \\u escapes; the fallback body is `* ` then the body",
+   "post": {
+    "body": "Табло",
+    "title": "Табло на вечір «Шах» 🎯",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* Табло",
+     "app_id": "gen-abc",
+     "runtime": "1",
+     "title": "Табло на вечір «Шах» 🎯",
+     "aspect": "1:1",
+     "state_channel": "matrix",
+     "sha256": "ab12",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "Табло",
+      "app_id": "gen-abc",
+      "runtime": "1",
+      "title": "Табло на вечір «Шах» 🎯",
+      "aspect": "1:1",
+      "state_channel": "matrix",
+      "sha256": "ab12",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg"
+     }
+    },
+    "text": "{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"* Табло\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"Табло\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Табло на вечір «Шах» 🎯\"},\"m.relates_to\":{\"event_id\":\"$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Табло на вечір «Шах» 🎯\"}"
+   }
+  },
+  {
+   "name": "the post's own fields travel as given, its url left out beside its file",
+   "note": "quotes and backslashes escaped as JSON escapes them; `/` written `\\/`",
+   "post": {
+    "body": "Quiz \"night\"",
+    "title": "Quiz \\ night",
+    "app_id": "gen-quiz",
+    "runtime": "2",
+    "aspect": "3:4",
+    "state_channel": "private",
+    "sha256": "AB12cd",
+    "url": "mxc://spiral.md/old",
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* Quiz \"night\"",
+     "app_id": "gen-quiz",
+     "runtime": "2",
+     "title": "Quiz \\ night",
+     "aspect": "3:4",
+     "state_channel": "private",
+     "sha256": "AB12cd",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "Quiz \"night\"",
+      "app_id": "gen-quiz",
+      "runtime": "2",
+      "title": "Quiz \\ night",
+      "aspect": "3:4",
+      "state_channel": "private",
+      "sha256": "AB12cd",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg"
+     }
+    },
+    "text": "{\"app_id\":\"gen-quiz\",\"aspect\":\"3:4\",\"body\":\"* Quiz \\\"night\\\"\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-quiz\",\"aspect\":\"3:4\",\"body\":\"Quiz \\\"night\\\"\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"2\",\"sha256\":\"AB12cd\",\"state_channel\":\"private\",\"title\":\"Quiz \\\\ night\"},\"m.relates_to\":{\"event_id\":\"$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"2\",\"sha256\":\"AB12cd\",\"state_channel\":\"private\",\"title\":\"Quiz \\\\ night\"}"
+   }
+  },
+  {
+   "name": "an event ID of the room v1 shape",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$abc123:spiral.md",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* Scoreboard",
+     "app_id": "gen-abc",
+     "runtime": "1",
+     "title": "Scoreboard",
+     "aspect": "1:1",
+     "state_channel": "matrix",
+     "sha256": "ab12",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "Scoreboard",
+      "app_id": "gen-abc",
+      "runtime": "1",
+      "title": "Scoreboard",
+      "aspect": "1:1",
+      "state_channel": "matrix",
+      "sha256": "ab12",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$abc123:spiral.md"
+     }
+    },
+    "text": "{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"* Scoreboard\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"Scoreboard\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"},\"m.relates_to\":{\"event_id\":\"$abc123:spiral.md\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"}"
+   }
+  },
+  {
+   "name": "an empty body: the fallback is `* ` alone",
+   "note": "the title is the post's own; a body of none is written as given",
+   "post": {
+    "body": "",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* ",
+     "app_id": "gen-abc",
+     "runtime": "1",
+     "title": "Scoreboard",
+     "aspect": "1:1",
+     "state_channel": "matrix",
+     "sha256": "ab12",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "",
+      "app_id": "gen-abc",
+      "runtime": "1",
+      "title": "Scoreboard",
+      "aspect": "1:1",
+      "state_channel": "matrix",
+      "sha256": "ab12",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg"
+     }
+    },
+    "text": "{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"* \",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"},\"m.relates_to\":{\"event_id\":\"$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Scoreboard\"}"
+   }
+  },
+  {
+   "name": "a body across lines: the fallback marks the first",
+   "note": "a newline is written `\\n`, as JSON escapes it",
+   "post": {
+    "body": "Line one\nLine two",
+    "title": "Two lines",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "content": {
+     "msgtype": "com.spiral.app",
+     "body": "* Line one\nLine two",
+     "app_id": "gen-abc",
+     "runtime": "1",
+     "title": "Two lines",
+     "aspect": "1:1",
+     "state_channel": "matrix",
+     "sha256": "ab12",
+     "file": {
+      "url": "mxc://spiral.md/x",
+      "key": {
+       "k": "secret"
+      },
+      "iv": "i",
+      "hashes": {
+       "sha256": "h"
+      },
+      "v": "v2"
+     },
+     "m.new_content": {
+      "msgtype": "com.spiral.app",
+      "body": "Line one\nLine two",
+      "app_id": "gen-abc",
+      "runtime": "1",
+      "title": "Two lines",
+      "aspect": "1:1",
+      "state_channel": "matrix",
+      "sha256": "ab12",
+      "file": {
+       "url": "mxc://spiral.md/x",
+       "key": {
+        "k": "secret"
+       },
+       "iv": "i",
+       "hashes": {
+        "sha256": "h"
+       },
+       "v": "v2"
+      }
+     },
+     "m.relates_to": {
+      "rel_type": "m.replace",
+      "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg"
+     }
+    },
+    "text": "{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"* Line one\\nLine two\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"m.new_content\":{\"app_id\":\"gen-abc\",\"aspect\":\"1:1\",\"body\":\"Line one\\nLine two\",\"file\":{\"hashes\":{\"sha256\":\"h\"},\"iv\":\"i\",\"key\":{\"k\":\"secret\"},\"url\":\"mxc:\\/\\/spiral.md\\/x\",\"v\":\"v2\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Two lines\"},\"m.relates_to\":{\"event_id\":\"$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg\",\"rel_type\":\"m.replace\"},\"msgtype\":\"com.spiral.app\",\"runtime\":\"1\",\"sha256\":\"ab12\",\"state_channel\":\"matrix\",\"title\":\"Two lines\"}"
+   }
+  },
+  {
+   "name": "an event ID without its sigil is refused",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "not-an-event-id",
+   "expect": {
+    "refusal": "invalid_event_id"
+   }
+  },
+  {
+   "name": "an empty event ID is refused",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "",
+   "expect": {
+    "refusal": "invalid_event_id"
+   }
+  },
+  {
+   "name": "a room ID is not an event ID",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "!room:spiral.md",
+   "expect": {
+    "refusal": "invalid_event_id"
+   }
+  },
+  {
+   "name": "an event ID naming an empty server is refused",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$abc:",
+   "expect": {
+    "refusal": "invalid_event_id"
+   }
+  },
+  {
+   "name": "a file naming no url is not a post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"key\":{\"k\":\"secret\"},\"iv\":\"i\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "not_a_post"
+   }
+  },
+  {
+   "name": "a file that is not JSON is not a post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "not json",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "not_a_post"
+   }
+  },
+  {
+   "name": "a file that is a JSON string is not a post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "\"{\\\"url\\\":\\\"mxc://spiral.md/x\\\",\\\"key\\\":{\\\"k\\\":\\\"secret\\\"},\\\"iv\\\":\\\"i\\\",\\\"hashes\\\":{\\\"sha256\\\":\\\"h\\\"},\\\"v\\\":\\\"v2\\\"}\"",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "not_a_post"
+   }
+  },
+  {
+   "name": "a blank sha256 is not a post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": " ",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "not_a_post"
+   }
+  },
+  {
+   "name": "a blank app_id is not a post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "{\"url\":\"mxc://spiral.md/x\",\"key\":{\"k\":\"secret\"},\"iv\":\"i\",\"hashes\":{\"sha256\":\"h\"},\"v\":\"v2\"}",
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "not_a_post"
+   }
+  },
+  {
+   "name": "the event ID is read first",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": "not json",
+   "event_id": "not-an-event-id",
+   "expect": {
+    "refusal": "invalid_event_id"
+   }
+  },
+  {
+   "name": "an edit of exactly max_post_content_bytes is built",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": [
+    {
+     "text": "{\"url\":\"mxc://spiral.md/x\",\"pad\":\""
+    },
+    {
+     "repeat": "x",
+     "count": 22773
+    },
+    {
+     "text": "\"}"
+    }
+   ],
+   "event_id": "$a",
+   "expect": {
+    "bytes": 46031
+   }
+  },
+  {
+   "name": "an edit one byte past max_post_content_bytes is refused",
+   "note": "the post's own content is about half of it: what a new post sends is not what its edit sends",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": [
+    {
+     "text": "{\"url\":\"mxc://spiral.md/x\",\"pad\":\""
+    },
+    {
+     "repeat": "x",
+     "count": 22773
+    },
+    {
+     "text": "\"}"
+    }
+   ],
+   "event_id": "$aa",
+   "expect": {
+    "refusal": "too_large"
+   }
+  },
+  {
+   "name": "a post past max_post_content_bytes is too large, not a non-post",
+   "post": {
+    "body": "Scoreboard",
+    "title": "Scoreboard",
+    "app_id": "gen-abc",
+    "runtime": "1",
+    "aspect": "1:1",
+    "state_channel": "matrix",
+    "sha256": "ab12",
+    "url": null,
+    "file_json": null
+   },
+   "file_json": [
+    {
+     "text": "{\"url\":\"mxc://spiral.md/x\",\"pad\":\""
+    },
+    {
+     "repeat": "x",
+     "count": 46031
+    },
+    {
+     "text": "\"}"
+    }
+   ],
+   "event_id": "$Rqnc-F-dvnEYJTyHq_iKxU2bZ1CI92-kuZq3a5lr5Zg",
+   "expect": {
+    "refusal": "too_large"
+   }
+  }
+ ]
+}

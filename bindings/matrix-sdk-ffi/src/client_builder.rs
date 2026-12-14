@@ -12,6 +12,9 @@
 // See the License for that specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: silent_event_types, the latest event
+// state and message types.
+
 // Allow UniFFI to use methods marked as `#[deprecated]`.
 #![allow(deprecated)]
 
@@ -187,6 +190,8 @@ pub struct ClientBuilder {
 
     dm_room_definition: DmRoomDefinition,
 
+    silent_event_types: Vec<String>,
+
     media_fetcher: Option<Arc<dyn MediaFetcher>>,
 }
 
@@ -241,8 +246,26 @@ impl ClientBuilder {
             raw_x509_verifier: None,
 
             dm_room_definition: DmRoomDefinition::MatrixSpec,
+            silent_event_types: Vec::new(),
             media_fetcher: None,
         })
+    }
+
+    /// Never notify about events of these types: wherever the SDK computes
+    /// push actions (sync, decryption, back-pagination, the notification
+    /// client), they get none, whatever push rule matches them. They then
+    /// count as neither a notification nor a mention, and
+    /// `NotificationClient` reports them as filtered out.
+    ///
+    /// Compared exactly with the event's `type`, after decryption, for
+    /// message-like and state events alike. Timelines, the latest event and
+    /// unread message counts don't change. Set it on every client builder,
+    /// the sign-in one and the notification extension's included. Empty by
+    /// default. See `docs/silent-event-types.md` in this crate.
+    pub fn silent_event_types(self: Arc<Self>, event_types: Vec<String>) -> Arc<Self> {
+        let mut builder = unwrap_or_clone_arc(self);
+        builder.silent_event_types = event_types;
+        Arc::new(builder)
     }
 
     pub fn dm_room_definition(self: Arc<Self>, dm_room_definition: DmRoomDefinition) -> Arc<Self> {
@@ -657,6 +680,11 @@ impl ClientBuilder {
 
         inner_builder = inner_builder
             .dm_room_definition(builder.dm_room_definition)
+            .silent_event_types(builder.silent_event_types)
+            // SPIRAL: an agent's own `com.spiral.tools` can be a room's latest event.
+            .latest_event_state_types(crate::spiral_platform::latest_event_state_types())
+            // SPIRAL: an Interactive Post move with a line can be a room's latest event.
+            .latest_event_message_types(crate::spiral_app_state::latest_event_message_types())
             .with_threading_support(builder.threading_support);
 
         if let Some(media_fetcher) = builder.media_fetcher {

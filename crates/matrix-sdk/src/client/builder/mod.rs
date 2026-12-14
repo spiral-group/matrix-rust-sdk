@@ -13,6 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: silent_event_types;
+// latest_event_state_types, latest_event_message_types.
+
 mod homeserver_config;
 
 #[cfg(feature = "experimental-search")]
@@ -36,9 +39,12 @@ use matrix_sdk_base::crypto::DecryptionSettings;
 use matrix_sdk_base::crypto::x509::{RawX509Signer, RawX509Verifier};
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::crypto::{CollectStrategy, TrustRequirement};
+// SPIRAL: `LatestEventStateType`, `LatestEventMessageType`.
 use matrix_sdk_base::{
     BaseClient, DmRoomDefinition, StateStoreDataKey, StateStoreDataValue, ThreadingSupport,
-    store::StoreConfig, ttl::TtlValue,
+    latest_event_state_types::{LatestEventMessageType, LatestEventStateType},
+    store::StoreConfig,
+    ttl::TtlValue,
 };
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 #[cfg(feature = "sqlite")]
@@ -147,6 +153,11 @@ pub struct ClientBuilder {
     #[cfg(feature = "experimental-x509-identity-verification")]
     x509_verifier: Option<Arc<dyn RawX509Verifier>>,
     dm_room_definition: DmRoomDefinition,
+    silent_event_types: Vec<String>,
+    // SPIRAL: see `Self::latest_event_state_types`.
+    latest_event_state_types: Vec<LatestEventStateType>,
+    // SPIRAL: see `Self::latest_event_message_types`.
+    latest_event_message_types: Vec<LatestEventMessageType>,
     media_fetcher: Arc<dyn MediaFetcher>,
 }
 
@@ -192,6 +203,9 @@ impl ClientBuilder {
             #[cfg(feature = "experimental-x509-identity-verification")]
             x509_verifier: None,
             dm_room_definition: DmRoomDefinition::MatrixSpec,
+            silent_event_types: Vec::new(),
+            latest_event_state_types: Vec::new(),   // SPIRAL
+            latest_event_message_types: Vec::new(), // SPIRAL
             media_fetcher: Arc::new(DefaultMediaFetcher),
         }
     }
@@ -208,6 +222,39 @@ impl ClientBuilder {
     /// By default this is [`DmRoomDefinition::MatrixSpec`].
     pub fn dm_room_definition(mut self, dm_room_definition: DmRoomDefinition) -> Self {
         self.dm_room_definition = dm_room_definition;
+        self
+    }
+
+    /// Never notify about events of these types: they get no push actions,
+    /// whatever push rule matches them, so they count as neither a
+    /// notification nor a mention and never become a notification.
+    ///
+    /// Compared exactly with the event's `type`, after decryption. Empty by
+    /// default; see [`BaseClient::set_silent_event_types`].
+    pub fn silent_event_types(mut self, event_types: Vec<String>) -> Self {
+        self.silent_event_types = event_types;
+        self
+    }
+
+    /// SPIRAL: take state events of these types as a room's latest event too:
+    /// one that is not redacted, keyed by its own sender, sent by a user of
+    /// this client's server whose localpart starts with one of the rule's
+    /// prefixes. Empty by default; see
+    /// [`BaseClient::set_latest_event_state_types`].
+    pub fn latest_event_state_types(mut self, state_types: Vec<LatestEventStateType>) -> Self {
+        self.latest_event_state_types = state_types;
+        self
+    }
+
+    /// SPIRAL: take message-like events of these types of the client's own as
+    /// a room's latest event too: one that is not redacted and that the
+    /// rule's test takes. Empty by default; see
+    /// [`BaseClient::set_latest_event_message_types`].
+    pub fn latest_event_message_types(
+        mut self,
+        message_types: Vec<LatestEventMessageType>,
+    ) -> Self {
+        self.latest_event_message_types = message_types;
         self
     }
 
@@ -699,6 +746,10 @@ impl ClientBuilder {
             client.set_x509_signer(self.x509_signer);
             #[cfg(feature = "experimental-x509-identity-verification")]
             client.set_x509_verifier(self.x509_verifier);
+
+            client.set_silent_event_types(self.silent_event_types);
+            client.set_latest_event_state_types(self.latest_event_state_types); // SPIRAL
+            client.set_latest_event_message_types(self.latest_event_message_types); // SPIRAL
 
             client
         };
@@ -1366,6 +1417,67 @@ pub(crate) mod tests {
             );
             assert_eq!(holder_name, "foo");
         }
+    }
+
+    #[async_test]
+    async fn test_latest_event_state_types_reach_the_base_client() {
+        let homeserver = make_mock_homeserver().await;
+        let state_types = vec![LatestEventStateType {
+            event_type: "org.example.status".to_owned(),
+            sender_localpart_prefixes: vec!["bot-".to_owned()],
+            accepts: Some(Arc::new(|_, _| true)),
+        }];
+
+        let client = ClientBuilder::new()
+            .homeserver_url(homeserver.uri())
+            .latest_event_state_types(state_types.clone())
+            .build()
+            .await
+            .unwrap();
+
+        let kept = client.base_client().latest_event_state_types();
+        assert_eq!(format!("{kept:?}"), format!("{state_types:?}"));
+        assert!(Arc::ptr_eq(
+            kept[0].accepts.as_ref().unwrap(),
+            state_types[0].accepts.as_ref().unwrap()
+        ));
+    }
+
+    #[async_test]
+    async fn test_latest_event_message_types_reach_the_base_client() {
+        let homeserver = make_mock_homeserver().await;
+        let message_types = vec![LatestEventMessageType {
+            event_type: "org.example.move".to_owned(),
+            accepts: Some(Arc::new(|_, _| true)),
+        }];
+
+        let client = ClientBuilder::new()
+            .homeserver_url(homeserver.uri())
+            .latest_event_message_types(message_types.clone())
+            .build()
+            .await
+            .unwrap();
+
+        let kept = client.base_client().latest_event_message_types();
+        assert_eq!(format!("{kept:?}"), format!("{message_types:?}"));
+        assert!(Arc::ptr_eq(
+            kept[0].accepts.as_ref().unwrap(),
+            message_types[0].accepts.as_ref().unwrap()
+        ));
+    }
+
+    #[async_test]
+    async fn test_silent_event_types_reach_the_base_client() {
+        let homeserver = make_mock_homeserver().await;
+
+        let client = ClientBuilder::new()
+            .homeserver_url(homeserver.uri())
+            .silent_event_types(vec!["org.example.marker".to_owned()])
+            .build()
+            .await
+            .unwrap();
+
+        assert_eq!(client.base_client().silent_event_types(), vec!["org.example.marker"]);
     }
 
     /* Helper functions */

@@ -1,0 +1,1624 @@
+{
+ "about": "Golden vectors of when a post's relations are read again (spiral-app-state ReadSchedule, the FFI's SpiralAppPostState.next_read). Rules: the operator 2026-12-07 («Як Android + запит людини»), agreed with the Android session, as Android's DefaultSpiralPostReader had them plus the person's request. Written by hand from the rules, not computed by the code under test.",
+ "format": "Each case starts from a new schedule (not read, no card shown) and takes its steps in order. A step is the event `event` at `at` seconds of a monotonic clock (\"NaN\" = not a number, \"Infinity\" and \"-Infinity\" the infinities). Events: `shown` (someone sees the post: its card, the full-screen viewer, or the person writing to it) and `live` carry `wants_more` (numbers are missing, or the reader wants reading); `read_succeeded` carries `wants_more` and `known` (the known count after the read); `hidden` (nobody sees the post: no card, no viewer, no composer), `requested` (the feed asks), `person_asked`, `read_failed` and `due` carry nothing. `expect` is the answer: `read_now`, `idle`, or {`wake_at`: seconds}, equal within 1e-9. `verdict`, when present, is the verdict after the step: `not_read`, `failed` or `read`.",
+ "constants": {
+  "max_reads_per_refresh": 5,
+  "gap_read_delay_s": 1,
+  "first_cool_down_s": 30,
+  "max_cool_down_s": 600,
+  "first_failed_retry_s": 2,
+  "max_failed_retry_s": 60
+ },
+ "cases": [
+  {
+   "name": "a first read that finds everything",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now",
+     "verdict": "not_read"
+    },
+    {
+     "at": 0.4,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 3,
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "a refresh reads again a second later while the count grows, and stops when it doesn't; a live event then waits the cool-down",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 3,
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": 1.5,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.8,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 5,
+     "expect": {
+      "wake_at": 2.8
+     }
+    },
+    {
+     "at": 2.8,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 3.0,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 5,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 10,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 33.0
+     }
+    },
+    {
+     "at": 33,
+     "event": "due",
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "a refresh is at most five reads",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.1
+     }
+    },
+    {
+     "at": 1.1,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": {
+      "wake_at": 2.2
+     }
+    },
+    {
+     "at": 2.2,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 2.3,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 3,
+     "expect": {
+      "wake_at": 3.3
+     }
+    },
+    {
+     "at": 3.3,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 3.4,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 4,
+     "expect": {
+      "wake_at": 4.4
+     }
+    },
+    {
+     "at": 4.4,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 4.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 5,
+     "expect": "idle"
+    },
+    {
+     "at": 5,
+     "event": "requested",
+     "expect": {
+      "wake_at": 34.5
+     }
+    }
+   ]
+  },
+  {
+   "name": "an early wake changes nothing",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": 1.0,
+     "event": "due",
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": 1.5,
+     "event": "due",
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "cool-downs double from 30 s up to 10 min, and a refresh that ends complete starts them again",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1
+     }
+    },
+    {
+     "at": 1,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 31
+     }
+    },
+    {
+     "at": 31,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 31,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 32
+     }
+    },
+    {
+     "at": 32,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 32,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 33,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 92
+     }
+    },
+    {
+     "at": 92,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 92,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 93
+     }
+    },
+    {
+     "at": 93,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 93,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 94,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 213
+     }
+    },
+    {
+     "at": 213,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 213,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 214
+     }
+    },
+    {
+     "at": 214,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 214,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 215,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 454
+     }
+    },
+    {
+     "at": 454,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 454,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 455
+     }
+    },
+    {
+     "at": 455,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 455,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 456,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 935
+     }
+    },
+    {
+     "at": 935,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 935,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 936
+     }
+    },
+    {
+     "at": 936,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 936,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 937,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 1536
+     }
+    },
+    {
+     "at": 1536,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1536,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1537
+     }
+    },
+    {
+     "at": 1537,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1537,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 1538,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 2137
+     }
+    },
+    {
+     "at": 2137,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 2137,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 2140,
+     "event": "requested",
+     "expect": "read_now"
+    },
+    {
+     "at": 2140,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 2141
+     }
+    },
+    {
+     "at": 2141,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 2141,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 2142,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 2171
+     }
+    }
+   ]
+  },
+  {
+   "name": "a failed read is read again after 2 s, doubling up to a minute, until one succeeds",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now",
+     "verdict": "not_read"
+    },
+    {
+     "at": 1,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 3
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 3,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 3,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 7
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 7,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 7,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 15
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 15,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 15,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 31
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 31,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 31,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 63
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 63,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 63,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 123
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 123,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 123,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 183
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 183,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 183,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 188,
+     "event": "due",
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "after a success a failed read keeps the verdict and isn't read again by itself: the next request reads, after the failure's wait",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now",
+     "verdict": "not_read"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 10,
+     "event": "requested",
+     "expect": "read_now"
+    },
+    {
+     "at": 10,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 11,
+     "event": "due",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 11,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 12
+     }
+    },
+    {
+     "at": 12,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 12,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 13,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 14,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 15,
+     "event": "requested",
+     "expect": {
+      "wake_at": 16
+     }
+    },
+    {
+     "at": 16,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 16,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 17,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 17,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 18,
+     "event": "requested",
+     "expect": "read_now"
+    },
+    {
+     "at": 18,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 19,
+     "event": "requested",
+     "expect": {
+      "wake_at": 20
+     }
+    }
+   ]
+  },
+  {
+   "name": "a failed read while no card shows is not read again",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 1,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "failed"
+    },
+    {
+     "at": 2,
+     "event": "shown",
+     "wants_more": false,
+     "expect": {
+      "wake_at": 3
+     }
+    },
+    {
+     "at": 3,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 3.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "shown again once the failure's wait is over reads at once",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 1,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "failed"
+    },
+    {
+     "at": 5,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "requests are coalesced: one running, at most one waiting",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.1,
+     "event": "requested",
+     "expect": "idle"
+    },
+    {
+     "at": 0.2,
+     "event": "requested",
+     "expect": "idle"
+    },
+    {
+     "at": 0.3,
+     "event": "live",
+     "wants_more": true,
+     "expect": "idle"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.8,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle"
+    }
+   ]
+  },
+  {
+   "name": "live events ask for a read only for a card shown, before the first read or with a hole",
+   "steps": [
+    {
+     "at": 0,
+     "event": "live",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 1,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 1.5,
+     "event": "live",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "read_now"
+    },
+    {
+     "at": 2.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 3,
+     "event": "live",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 4,
+     "event": "live",
+     "wants_more": true,
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "the person asks during a cool-down: a read at once, and the cool-downs start again",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1
+     }
+    },
+    {
+     "at": 1,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 31
+     }
+    },
+    {
+     "at": 5,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 6
+     }
+    },
+    {
+     "at": 6,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 6,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 7,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 36
+     }
+    }
+   ]
+  },
+  {
+   "name": "the person asks while a read is in flight: the next read follows at once",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.2,
+     "event": "person_asked",
+     "expect": "idle"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.6,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle"
+    },
+    {
+     "at": 0.7,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 0.8,
+     "event": "person_asked",
+     "expect": "idle"
+    },
+    {
+     "at": 0.9,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": "read_now"
+    },
+    {
+     "at": 1.0,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": "idle"
+    },
+    {
+     "at": 1.5,
+     "event": "requested",
+     "expect": {
+      "wake_at": 31
+     }
+    }
+   ]
+  },
+  {
+   "name": "the person's request outlives the cool-down a refresh ends with",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.1
+     }
+    },
+    {
+     "at": 1.1,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.2,
+     "event": "person_asked",
+     "expect": "idle"
+    },
+    {
+     "at": 1.3,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "read_now"
+    },
+    {
+     "at": 1.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle"
+    }
+   ]
+  },
+  {
+   "name": "the person asks between two reads of a refresh: its next read is now",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.2
+     }
+    },
+    {
+     "at": 0.5,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 0.7,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": {
+      "wake_at": 1.7
+     }
+    }
+   ]
+  },
+  {
+   "name": "the person asks during a failure's wait: a read at once, and the next wait is 2 s again",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 1,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 3
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 1.5,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.6,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 3.6
+     },
+     "verdict": "failed"
+    },
+    {
+     "at": 2,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 2.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "a clock that goes back, is negative or isn't a number is read as the latest time",
+   "steps": [
+    {
+     "at": 10,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 10.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 11.5
+     }
+    },
+    {
+     "at": 5,
+     "event": "due",
+     "expect": {
+      "wake_at": 11.5
+     }
+    },
+    {
+     "at": -1,
+     "event": "due",
+     "expect": {
+      "wake_at": 11.5
+     }
+    },
+    {
+     "at": "NaN",
+     "event": "due",
+     "expect": {
+      "wake_at": 11.5
+     }
+    },
+    {
+     "at": 11.5,
+     "event": "due",
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "an answer to no read changes nothing",
+   "steps": [
+    {
+     "at": 0,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 1,
+     "expect": "idle",
+     "verdict": "not_read"
+    },
+    {
+     "at": 0,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "not_read"
+    },
+    {
+     "at": 1,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 1.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 2.2
+     }
+    },
+    {
+     "at": 1.5,
+     "event": "read_failed",
+     "expect": {
+      "wake_at": 2.2
+     },
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "a refresh stops when nobody sees the post; shown again with a hole, it starts afresh",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.1
+     }
+    },
+    {
+     "at": 0.5,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 1.1,
+     "event": "due",
+     "expect": "idle"
+    },
+    {
+     "at": 5,
+     "event": "live",
+     "wants_more": true,
+     "expect": "idle"
+    },
+    {
+     "at": 6,
+     "event": "requested",
+     "expect": "idle"
+    },
+    {
+     "at": 10,
+     "event": "shown",
+     "wants_more": true,
+     "expect": "read_now"
+    },
+    {
+     "at": 10.1,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": {
+      "wake_at": 11.1
+     }
+    }
+   ]
+  },
+  {
+   "name": "fast scrolling: a read in flight finishes and counts, the feed's waiting request goes with the card, one read at a time",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now",
+     "verdict": "not_read"
+    },
+    {
+     "at": 0.1,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 0.2,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 0.3,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 0.6,
+     "event": "shown",
+     "wants_more": true,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.7,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 0.8,
+     "event": "shown",
+     "wants_more": true,
+     "expect": "idle"
+    },
+    {
+     "at": 0.9,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": {
+      "wake_at": 1.9
+     }
+    },
+    {
+     "at": 1.0,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 1.9,
+     "event": "due",
+     "expect": "idle"
+    },
+    {
+     "at": 2.0,
+     "event": "shown",
+     "wants_more": true,
+     "expect": "read_now"
+    },
+    {
+     "at": 2.1,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 2.2,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 3,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 2.3,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "idle"
+    }
+   ]
+  },
+  {
+   "name": "the viewer open after the card scrolled away is shown: a write refused as not ready reads at once, and the refresh goes on",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 1,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "idle"
+    },
+    {
+     "at": 3,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 3.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 3,
+     "expect": {
+      "wake_at": 4.2
+     }
+    },
+    {
+     "at": 4.2,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 4.3,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 3,
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "the person asks while nobody sees the post: one read, no more after it",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": 1,
+     "event": "hidden",
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "person_asked",
+     "expect": "read_now"
+    },
+    {
+     "at": 2.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 3,
+     "event": "shown",
+     "wants_more": true,
+     "expect": "read_now"
+    }
+   ]
+  },
+  {
+   "name": "a failed read in the middle of a refresh after a success in it keeps the verdict and waits the failure's wait",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now",
+     "verdict": "not_read"
+    },
+    {
+     "at": 0.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.2
+     },
+     "verdict": "read"
+    },
+    {
+     "at": 1.2,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.3,
+     "event": "read_failed",
+     "expect": "idle",
+     "verdict": "read"
+    },
+    {
+     "at": 2,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 3.3
+     }
+    },
+    {
+     "at": 3.3,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 3.4,
+     "event": "read_succeeded",
+     "wants_more": false,
+     "known": 2,
+     "expect": "idle",
+     "verdict": "read"
+    }
+   ]
+  },
+  {
+   "name": "a known count that shrinks ends the refresh, which waits the cool-down",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.2,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 5,
+     "expect": {
+      "wake_at": 1.2
+     }
+    },
+    {
+     "at": 1.2,
+     "event": "due",
+     "expect": "read_now"
+    },
+    {
+     "at": 1.3,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 3,
+     "expect": "idle"
+    },
+    {
+     "at": 2,
+     "event": "live",
+     "wants_more": true,
+     "expect": {
+      "wake_at": 31.3
+     }
+    }
+   ]
+  },
+  {
+   "name": "an infinite time is read as the latest time",
+   "steps": [
+    {
+     "at": 0,
+     "event": "shown",
+     "wants_more": false,
+     "expect": "read_now"
+    },
+    {
+     "at": 0.5,
+     "event": "read_succeeded",
+     "wants_more": true,
+     "known": 1,
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": "Infinity",
+     "event": "due",
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": "-Infinity",
+     "event": "due",
+     "expect": {
+      "wake_at": 1.5
+     }
+    },
+    {
+     "at": 1.5,
+     "event": "due",
+     "expect": "read_now"
+    }
+   ]
+  }
+ ]
+}

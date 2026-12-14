@@ -15,7 +15,8 @@
 // Modified by the Spiral authors, 2026: a recount says what it is worth
 // (Recount) and sets ThreadInfo::all_replies_counted together with the count,
 // which a sync leaving a gap in the thread clears; a ThreadInfo write keeps
-// the bundled summary and the flag as the room cache stored them.
+// the bundled summary and the flag as the room cache stored them; the latest
+// event filter's state and message types are none here.
 
 use std::iter::empty;
 
@@ -635,6 +636,10 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
                         None,
                         &self.state.own_user_id,
                         None,
+                        // SPIRAL: no state event is in a thread, and a
+                        // client's own message types stay out of threads.
+                        &[],
+                        &[],
                     )
                     .is_break()
                 })

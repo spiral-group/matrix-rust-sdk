@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: the service_members processor.
+
 use ruma::RoomId;
 
 use crate::{
@@ -21,6 +23,7 @@ use crate::{
 
 pub mod display_name;
 pub mod msc4186;
+pub mod service_members;
 pub mod sync_v2;
 
 /// A classical set of data used by some processors in this module.

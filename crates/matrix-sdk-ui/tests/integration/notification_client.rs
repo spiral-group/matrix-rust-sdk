@@ -1,3 +1,6 @@
+// Modified by the Spiral authors, 2026: a test that a plain member's call
+// ring notifies only the members it names.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -1265,4 +1268,88 @@ async fn test_notification_room_display_name_excludes_service_members() {
             .unwrap()
     );
     assert_eq!(notification.room_computed_display_name, expected_display_name);
+}
+
+/// A call ring from a plain member (power level 0) of a group, read the way a
+/// client evaluates it once decrypted: the ring that names the user notifies,
+/// while one that only mentions the room is filtered out, because a room
+/// mention needs the sender to hold the room's notification power level.
+#[async_test]
+async fn test_a_ring_from_a_plain_member_notifies_only_the_members_it_names() {
+    use ruma::{
+        MilliSecondsSinceUnixEpoch,
+        events::rtc::notification::{NotificationType, RtcNotificationEventContent},
+    };
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let own_user_id = client.user_id().unwrap().to_owned();
+
+    let caller = user_id!("@caller:localhost");
+    let room_id = room_id!("!group:localhost");
+    let f = EventFactory::new().room(room_id);
+
+    // The default power levels: everyone at 0, a room mention needs 50.
+    let state = vec![
+        f.create(user_id!("@creator:localhost"), RoomVersionId::V11)
+            .sender(user_id!("@creator:localhost"))
+            .into_raw_sync_state(),
+        f.power_levels().sender(user_id!("@creator:localhost")).into_raw_sync_state(),
+        f.member(&own_user_id).into_raw_sync_state(),
+        f.member(caller).into_raw_sync_state(),
+        f.member(user_id!("@carol:localhost")).into_raw_sync_state(),
+        f.member(user_id!("@creator:localhost")).into_raw_sync_state(),
+    ];
+    server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_state_bulk(state)).await;
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let ring = |event_id: &ruma::EventId, mentions: Mentions| {
+        let mut content = RtcNotificationEventContent::new(
+            MilliSecondsSinceUnixEpoch::now(),
+            std::time::Duration::from_secs(30),
+            NotificationType::Ring,
+        );
+        content.mentions = Some(mentions);
+        f.event(content).sender(caller).event_id(event_id)
+    };
+
+    let process_setup = NotificationProcessSetup::SingleProcess {
+        sync_service: Arc::new(SyncService::builder(client.clone()).build().await.unwrap()),
+    };
+    let notification_client = NotificationClient::new(client, process_setup).await.unwrap();
+
+    // The ring that names us notifies.
+    let named = event_id!("$named");
+    server
+        .mock_room_event_context()
+        .match_event_id()
+        .ok(RoomContextResponseTemplate::new(
+            ring(named, Mentions::with_user_ids([own_user_id.clone()])).into_event(),
+        ))
+        .mock_once()
+        .mount()
+        .await;
+    assert_let!(
+        NotificationStatus::Event(item) =
+            notification_client.get_notification_with_context(room_id, named).await.unwrap()
+    );
+    assert_matches!(item.event, NotificationEvent::Timeline(event) => {
+        assert_eq!(event.event_type(), TimelineEventType::RtcNotification);
+    });
+
+    // The ring that only mentions the room is filtered out.
+    let room_mention = event_id!("$room_mention");
+    server
+        .mock_room_event_context()
+        .match_event_id()
+        .ok(RoomContextResponseTemplate::new(
+            ring(room_mention, Mentions::with_room_mention()).into_event(),
+        ))
+        .mock_once()
+        .mount()
+        .await;
+    assert_matches!(
+        notification_client.get_notification_with_context(room_id, room_mention).await.unwrap(),
+        NotificationStatus::EventFilteredOut
+    );
 }

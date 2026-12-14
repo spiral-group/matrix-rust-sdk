@@ -1,0 +1,868 @@
+{
+ "about": "Golden vectors of whether a published post's manifest `origin` is that post's generation thread (spiral-app-artifact `origin_check`, the FFI's `spiral_post_origin_check`), the question both apps ask before «Change» opens the origin with an Editing marker. Written by hand from the rule agreed with iOS 2026-12-09 (docs ANDROID-PLAN.md, «A draft manifest's `origin` decided in the posts crate»; the review of the first round of the draft-origin call; the agent DMs as pairs, agreed with iOS 2026-12-09, from that review's low), not computed by the code under test.",
+ "format": {
+  "origin_check": "Call with `origin` {room_id, thread_root} (the manifest's), `agent_dms` (the person's agent DMs, as the backend's agent list gives them: pairs {agent_user_id, owner_dm_room_id}), `root_event` (null: the app holds no event for the root; else the SDK's raw event read from the origin room by `thread_root`, decrypted when this device could; a string, or a list of parts concatenated in order: {\"text\": s} = the UTF-8 bytes of s, {\"repeat\": s, \"count\": n} = s n times) and `own_user_id`; expect `expect`, one of `thread`, `not_thread`, `root_not_at_hand`. First the DM: the origin's `room_id` is, byte for byte, the `owner_dm_room_id` of a pair whose agent is this server's agent (`is_local_agent` against `own_user_id`), a blank room naming none; that pair's agent is the one the request was made to. Else `not_thread`, whatever the root: a room merely direct with an agent is not its DM. Then the root: null is `root_not_at_hand`. Else `thread` only when the root is at most max_event_bytes (1048576) bytes, one JSON object as spiral-json reads it (no member named twice), of type `m.room.message`, its `event_id` the origin's `thread_root`, its `sender` `own_user_id`, its `room_id` (when present) the string that is the origin's `room_id`, not redacted (`unsigned.redacted_because`), and its content's `com.spiral.interactive` an object whose `v` is absent or the integer 1, written `1` (as the backend reads a request); anything else is `not_thread`. The request's `target_room_id` is not read: an own request root for another room is a `thread` (by design)."
+ },
+ "origin_check": [
+  {
+   "name": "the honest case: the person's own request root in the DM with their agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "the honest case, the root carrying its room as the server gives it",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":\"!dm:spiral.md\"}",
+   "expect": "thread"
+  },
+  {
+   "name": "the honest case with the person's second agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    },
+    {
+     "agent_user_id": "@agent-acme-1:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "the honest case, a request without `v`: the backend reads it as 1",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "the honest case, the request's other fields anything",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.notice\",\"body\":\"\",\"com.spiral.interactive\":{\"v\":1}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "another room the person is in: no DM of their agents",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!other:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":\"!other:spiral.md\"}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a DM with someone else, a person",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-bob:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":\"!dm-bob:spiral.md\"}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a DM with a stranger agent: this server's, not the person's",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-x:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a DM with another server's agent, even one in the list given",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    },
+    {
+     "agent_user_id": "@assistant-owner:elsewhere.org",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a DM with a person who is in the list given: not an agent by its localpart",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-bob:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    },
+    {
+     "agent_user_id": "@bob:spiral.md",
+     "owner_dm_room_id": "!dm-bob:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":\"!dm-bob:spiral.md\"}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "the origin's room matched byte for byte: another case is another room",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!DM:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, a blank room names no DM, even a pair's blank room",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": ""
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "no agents read: nothing is the person's agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, the DM with the person's agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "root_not_at_hand"
+  },
+  {
+   "name": "no root at hand, the DM with the person's second agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    },
+    {
+     "agent_user_id": "@agent-acme-1:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "root_not_at_hand"
+  },
+  {
+   "name": "no root at hand, a group room origin: no DM of their agents",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!other:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, a DM with a person, not an agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-bob:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    },
+    {
+     "agent_user_id": "@bob:spiral.md",
+     "owner_dm_room_id": "!dm-bob:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, a DM with a stranger agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-x:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm-assistant-owner:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, no agents read",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "an own root for another post or room: a thread (by design, the target isn't read: «Yours» publishes a thread's draft into the room the person is in)",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!elsewhere:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "a request without a target: a thread (the target isn't read)",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "a request whose target is blank: a thread (the target isn't read)",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\" \",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "a request whose target is not a string: a thread (the target isn't read)",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":7,\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "a root by someone else: the agent",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@assistant-owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root by someone else: another person",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@mallory:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root without a sender",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "the event at hand is another event, not the origin's root",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$other\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "the event at hand has no event id",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "the root's room is another room's",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":\"!other:spiral.md\"}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "the root's room is not a string",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"room_id\":7}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root this device couldn't decrypt",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.encrypted\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"x\"}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a redacted root, whatever content it kept",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"unsigned\":{\"redacted_because\":{\"type\":\"m.room.redaction\",\"sender\":\"@owner:spiral.md\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root of another type",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.sticker\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root without a request: a plain message",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"hello\"}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a request of another version",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":2,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a request whose version is a string",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":\"1\",\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a request whose version is written 1.0",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1.0,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a request whose version is null",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":null,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a request that is not an object",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"x\",\"com.spiral.interactive\":\"!group:spiral.md\"}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root of exactly max_event_bytes",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": [
+    {
+     "text": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"pad\":\""
+    },
+    {
+     "repeat": "x",
+     "count": 1048234
+    },
+    {
+     "text": "\"}"
+    }
+   ],
+   "expect": "thread"
+  },
+  {
+   "name": "a root one byte past max_event_bytes",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": [
+    {
+     "text": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}},\"pad\":\""
+    },
+    {
+     "repeat": "x",
+     "count": 1048235
+    },
+    {
+     "text": "\"}"
+    }
+   ],
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root that isn't JSON",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root that is JSON but no object",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "[]",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a root with a member named twice",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@mallory:spiral.md\",\"sender\":\"@owner:spiral.md\",\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "a direct room that isn't the agent's DM (made direct by someone's invite, the agent joined later, the inviter left): not the thread",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!direct-by-invite:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, a direct room that isn't the agent's DM",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!direct-by-invite:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "the DM of another of the person's agents: the request was made to that agent, a thread",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-acme:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    },
+    {
+     "agent_user_id": "@agent-acme-1:spiral.md",
+     "owner_dm_room_id": "!dm-acme:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "thread"
+  },
+  {
+   "name": "no root at hand, the DM of another of the person's agents",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-acme:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    },
+    {
+     "agent_user_id": "@agent-acme-1:spiral.md",
+     "owner_dm_room_id": "!dm-acme:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "root_not_at_hand"
+  },
+  {
+   "name": "an origin room absent from the pairs: not the thread, whatever the root",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-gone:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    },
+    {
+     "agent_user_id": "@agent-acme-1:spiral.md",
+     "owner_dm_room_id": "!dm-acme:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  },
+  {
+   "name": "no root at hand, an origin room absent from the pairs",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm-gone:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:spiral.md",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": null,
+   "expect": "not_thread"
+  },
+  {
+   "name": "a pair of the origin's room whose agent is another server's: not the thread",
+   "own_user_id": "@owner:spiral.md",
+   "origin": {
+    "room_id": "!dm:spiral.md",
+    "thread_root": "$root"
+   },
+   "agent_dms": [
+    {
+     "agent_user_id": "@assistant-owner:elsewhere.org",
+     "owner_dm_room_id": "!dm:spiral.md"
+    }
+   ],
+   "root_event": "{\"type\":\"m.room.message\",\"event_id\":\"$root\",\"sender\":\"@owner:spiral.md\",\"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Interactive post for «Group»\",\"com.spiral.interactive\":{\"v\":1,\"target_room_id\":\"!group:spiral.md\",\"target_room_name\":\"Group\",\"members\":[{\"user_id\":\"@bob:spiral.md\",\"name\":\"Bob\"}],\"language\":\"en\"}}}",
+   "expect": "not_thread"
+  }
+ ]
+}

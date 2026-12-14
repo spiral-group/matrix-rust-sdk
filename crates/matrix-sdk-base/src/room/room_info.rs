@@ -13,7 +13,9 @@
 // limitations under the License.
 
 // Modified by the Spiral authors, 2026: the senders of call memberships known
-// not to be joined to the room, which no reading of the room's call counts.
+// not to be joined to the room, which no reading of the room's call counts;
+// the active service members count is kept until it is recomputed; the count
+// of service members known to be active.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -920,23 +922,6 @@ impl RoomInfo {
         &mut self,
         raw_event: &mut RawStateEventWithKeys<AnySyncStateEvent>,
     ) -> bool {
-        // When we receive a `m.room.member_hints` event
-        if raw_event.event_type == StateEventType::MemberHints
-            && let Some(AnySyncStateEvent::MemberHints(new_hints)) = raw_event.deserialize()
-            // If we have both old and new member hints events
-            && let (Some(current_hints), Some(new)) =
-                (&self.base_info.member_hints, new_hints.as_original())
-            // Then we check if their contents don't match
-            && current_hints
-                .content
-                .service_members
-                .as_ref()
-                .is_some_and(|current_members| *current_members != new.content.service_members)
-        {
-            // And reset the computed value in that case
-            self.summary.active_service_members = None;
-        }
-
         // Store the state event in the `BaseRoomInfo`.
         let base_info_has_been_modified = self.base_info.handle_state_event(raw_event);
 
@@ -1036,10 +1021,6 @@ impl RoomInfo {
                 self.summary.invited_member_count = invited.into();
                 changed = true;
             }
-        }
-
-        if changed {
-            self.summary.active_service_members = None;
         }
 
         changed
@@ -1448,6 +1429,19 @@ impl RoomInfo {
     pub fn update_active_service_member_count(&mut self, count: Option<u64>) {
         self.summary.active_service_members = count;
     }
+
+    /// Returns the number of service members in the room known to be active
+    /// (joined or invited) from a stored member event or the heroes, if
+    /// counted.
+    pub fn known_active_service_member_count(&self) -> Option<u64> {
+        self.summary.known_active_service_members
+    }
+
+    /// Updates the cached value for the number of service members in the room
+    /// known to be active.
+    pub fn update_known_active_service_member_count(&mut self, count: Option<u64>) {
+        self.summary.known_active_service_members = count;
+    }
 }
 
 /// Type to represent a `RoomInfo::recency_stamp`.
@@ -1652,6 +1646,7 @@ mod tests {
                 joined_member_count: 5,
                 invited_member_count: 0,
                 active_service_members: None,
+                known_active_service_members: None,
             },
             members_synced: true,
             last_prev_batch: Some("pb".to_owned()),
@@ -2003,7 +1998,7 @@ mod tests {
     }
 
     #[test]
-    fn test_member_hints_with_different_contents_reset_computed_value() {
+    fn test_member_hints_with_different_contents_keep_computed_value() {
         let expected = BTreeSet::from_iter([
             owned_user_id!("@alice:example.org"),
             owned_user_id!("@bob:example.org"),
@@ -2092,8 +2087,9 @@ mod tests {
             info.base_info.member_hints.unwrap().content.service_members.unwrap(),
             new_member_hints
         );
-        // And the computed value is reset
-        assert!(info.summary.active_service_members.is_none());
+        // And the computed value is kept until the room's members are counted
+        // again, after the changes are saved
+        assert_eq!(info.summary.active_service_members, Some(2));
     }
 
     fn make_room_and_state_store(room_state: RoomState) -> (Room, SaveLockedStateStore) {

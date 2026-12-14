@@ -17,6 +17,9 @@
 // stripping of bundled relations and a restart; it is forgotten when the
 // server serves the root without one where it bundles relations, and a
 // redacted reply leaves its count and its thread is noted for the aggregator.
+// A room without a single event isn't at its start for the latest events
+// unless a back-pagination says so, and a cache clear doesn't make a synced
+// room wait for a prev-batch token again.
 
 use std::{collections::HashMap, iter::empty};
 
@@ -323,16 +326,34 @@ impl<'a> StateLockReadGuard<'a, RoomEventCacheState> {
         let linked_chunk_id = LinkedChunkId::Room(&self.state.room_id);
         let first_chunk_id = self.state.room_linked_chunk.first_chunk().identifier();
         let mut prev_chunk_id = first_chunk_id;
+        let mut has_events = self.state.room_linked_chunk.events().next().is_some();
 
         for _ in 0..max_stored_chunks {
             let Some(chunk) =
                 self.store.load_previous_chunk(linked_chunk_id, prev_chunk_id).await?
             else {
-                return Ok(RFindMapOutcome::ReachedStart);
+                // A room without a single event isn't at its start: every room
+                // has at least its creation event. Its cache is empty because
+                // it has been cleared or never filled, and a back-pagination
+                // starts from the end of the room, as in
+                // `load_more_events_backwards`. Only a back-pagination that hit
+                // the start of the timeline says the room has no events.
+                let hit_timeline_start = matches!(
+                    *self.state.pagination_status.read(),
+                    SharedPaginationStatus::Idle { hit_timeline_start: true }
+                );
+
+                return Ok(if has_events || hit_timeline_start {
+                    RFindMapOutcome::ReachedStart
+                } else {
+                    RFindMapOutcome::ReachedGap
+                });
             };
             match chunk.content {
                 ChunkContent::Gap(_) => return Ok(RFindMapOutcome::ReachedGap),
                 ChunkContent::Items(events) => {
+                    has_events |= !events.is_empty();
+
                     if let Some(found) = events.iter().rev().find_map(&mut predicate) {
                         return Ok(RFindMapOutcome::Found(found));
                     }
@@ -403,16 +424,24 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     ) -> Result<Vec<VectorDiff<Event>>, EventCacheError> {
         match preprocessing {
             ReloadPreprocessing::ForgetAll => {
+                // A room that had events or a gap has been synced already: the
+                // initial prev-batch token a back-pagination may wait for has
+                // come, and clearing the events doesn't bring another one.
+                let has_been_synced = self.waited_for_initial_prev_token()
+                    || self.state.room_linked_chunk.events().next().is_some()
+                    || self.state.room_linked_chunk.rgap().is_some();
+
                 // Clear the `LinkedChunk` and broadcast the updates to the
                 // store.
                 self.room_linked_chunk_mut().reset();
                 self.propagate_changes().await?;
 
-                // Reset the pagination state too: pretend we never waited for
-                // the initial prev-batch token, and indicate that we're not at
-                // the start of the timeline, since we don't know about that
-                // anymore.
-                *self.waited_for_initial_prev_token_mut() = false;
+                // Reset the pagination state too: a back-pagination of a room
+                // that has been synced starts from the end of the room right
+                // away, instead of waiting for a prev-batch token again. And
+                // indicate that we're not at the start of the timeline, since
+                // we don't know about that anymore.
+                *self.waited_for_initial_prev_token_mut() = has_been_synced;
 
                 // Note: this may cancel an ongoing pagination.
                 self.state

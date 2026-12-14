@@ -1,0 +1,1493 @@
+{
+ "about": "Golden vectors of a post's own writes found by their transaction ID when their event returns (spiral-app-state PostReader::settle_returned_write and settle_own_write, the FFI's SpiralAppPostState.settleReturnedWrite and settleOwnWrite; SpiralParsedAction.transaction_id). Written by hand from the rules agreed with iOS and Android 2026-12-09 (docs DESIGNS/posts-moves-simplified.md), not computed by the code under test. A write of the client's own that the app holds on the way (its send under way, or one that may have been sent and is sent again under its transaction ID) is found by its transaction ID, unsigned.transaction_id, which the server shows only to the device that sent it, on the user's own actions held, from the live feed or a relations read alike; its event is the first in room order under that ID. Until one is held the answer is none: the write stays as it is. Once held, the answer is settle_own_write's for that event: the move counts once. A copy of a write under the same transaction ID and seq, after the first (a try sent again once the server had forgotten the ID), is a duplicate: redacted, no move. A copy of the event that doesn't say its transaction ID keeps the one known. A write the app let go (refused, or failed for good) is not asked about: its event, should one land, counts as the room holds it, and a newer write that reused its seq and lands after it is lost, sent again once or refused as any lost write (a known limit: the let-go write's own event is not redacted if it loses its seq).",
+ "format": "returned_writes: {name, user, writes, steps}; writes names each write {transaction_id, seq, op, is_resend}; each step runs in order on one reader of the post $post: do absorb takes events (raw events, via live or read, which changes nothing for the reader: both are absorbed); do returned asks about write with pending, the names of the user's other writes on the way, expect null (not back) or {event_id, outcome, redact_event_id?, seq?}; do settle asks settle_own_write about event_id for write with pending, expect {outcome, redact_event_id?, seq?}; do state expects the folded state. outcome is landed, gone, resend, refused, superseded or duplicate.",
+ "returned_writes": [
+  {
+   "name": "a lost answer: the write that may have been sent is settled by its event from the live feed",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": null
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a long gap: a resend after the server forgot the ID made a copy, which is no move",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e2",
+       "sender": "@me:x",
+       "origin_server_ts": 86400020,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "settle",
+     "event_id": "$e2",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "duplicate",
+      "redact_event_id": "$e2"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a long gap, the copy known first: it counts until the first comes back, then the first does, once",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e2",
+       "sender": "@me:x",
+       "origin_server_ts": 86400020,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "settle",
+     "event_id": "$e2",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    },
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "settle",
+     "event_id": "$e2",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "duplicate",
+      "redact_event_id": "$e2"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "the echo first: the send answers before the event is back, and the event settles it once back",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": null
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "settle",
+     "event_id": "$e1",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "the event first: back while the send is still under way, it settles the write, and the send's answer says the same",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "settle",
+     "event_id": "$e1",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "an event that comes back by a read and never by the live feed settles its write",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a copy that doesn't say the transaction ID keeps the one known, either way round",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": null
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a resend in flight when the event returns: the copy it makes doesn't count",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e2",
+       "sender": "@me:x",
+       "origin_server_ts": 86400020,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    },
+    {
+     "do": "settle",
+     "event_id": "$e2",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "duplicate",
+      "redact_event_id": "$e2"
+     }
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "landed"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a first event that lost its seq is sent again once: its copy is a duplicate, never a second resend",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$x",
+       "sender": "@bo:x",
+       "origin_server_ts": 15,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$e2",
+       "sender": "@me:x",
+       "origin_server_ts": 86400020,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$e1",
+      "outcome": "resend",
+      "redact_event_id": "$e1",
+      "seq": 3
+     }
+    },
+    {
+     "do": "settle",
+     "event_id": "$e2",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "outcome": "duplicate",
+      "redact_event_id": "$e2"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "only the user's own action carries their write: another sender's under the same ID is not it",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000a",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$f",
+       "sender": "@bo:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": null
+    },
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$g",
+       "sender": "@me:x",
+       "origin_server_ts": 30,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 3,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000b"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": null
+    }
+   ]
+  },
+  {
+   "name": "a resend that lost its seq too is refused when its event returns",
+   "user": "@me:x",
+   "writes": {
+    "w": {
+     "transaction_id": "spiral-resend-00000000000000000000000000000000000000000000000000000000000000aa",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": true
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$x",
+       "sender": "@bo:x",
+       "origin_server_ts": 15,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$r1",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-resend-00000000000000000000000000000000000000000000000000000000000000aa"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "w",
+     "pending": [],
+     "expect": {
+      "event_id": "$r1",
+      "outcome": "refused",
+      "redact_event_id": "$r1"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a let-go write's event lands first at the seq a newer write reused: the newer tally is sent again once",
+   "user": "@me:x",
+   "writes": {
+    "new": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000b",
+     "seq": 2,
+     "op": {
+      "incr": {
+       "path": "n",
+       "by": 1
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$old",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$new",
+       "sender": "@me:x",
+       "origin_server_ts": 30,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000b"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "new",
+     "pending": [],
+     "expect": {
+      "event_id": "$new",
+      "outcome": "resend",
+      "redact_event_id": "$new",
+      "seq": 3
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "a let-go write's event lands first at the seq a newer write reused: the newer turn (a shared set) is refused",
+   "user": "@me:x",
+   "writes": {
+    "new": {
+     "transaction_id": "spiral-write-0000000000000000000000000000000b",
+     "seq": 2,
+     "op": {
+      "set": {
+       "path": "at",
+       "value": "y"
+      }
+     },
+     "is_resend": false
+    }
+   },
+   "steps": [
+    {
+     "do": "absorb",
+     "via": "read",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$1",
+       "sender": "@bo:x",
+       "origin_server_ts": 10,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 1,
+        "op": {
+         "incr": {
+          "path": "n",
+          "by": 1
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "do": "absorb",
+     "via": "live",
+     "events": [
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$old",
+       "sender": "@me:x",
+       "origin_server_ts": 20,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "set": {
+          "path": "at",
+          "value": "x"
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000a"
+       }
+      },
+      {
+       "type": "com.spiral.app.action",
+       "event_id": "$new",
+       "sender": "@me:x",
+       "origin_server_ts": 30,
+       "content": {
+        "m.relates_to": {
+         "rel_type": "m.reference",
+         "event_id": "$post"
+        },
+        "seq": 2,
+        "op": {
+         "set": {
+          "path": "at",
+          "value": "y"
+         }
+        }
+       },
+       "unsigned": {
+        "transaction_id": "spiral-write-0000000000000000000000000000000b"
+       }
+      }
+     ]
+    },
+    {
+     "do": "returned",
+     "write": "new",
+     "pending": [],
+     "expect": {
+      "event_id": "$new",
+      "outcome": "refused",
+      "redact_event_id": "$new"
+     }
+    },
+    {
+     "do": "state",
+     "expect": {
+      "n": 1,
+      "at": "x"
+     }
+    }
+   ]
+  }
+ ]
+}

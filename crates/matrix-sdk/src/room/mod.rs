@@ -13,7 +13,9 @@
 // limitations under the License.
 
 // Modified by the Spiral authors, 2026: the /members load takes a
-// MemberListRequest before the request is sent.
+// MemberListRequest before the request is sent; PushContext gives the
+// client's silent event types no push actions; is_dm leaves out only the
+// service members known to be active.
 
 //! High-level room API
 
@@ -250,16 +252,32 @@ pub struct PushContext {
     /// Push rules for this room, based on the push rules state event, or the
     /// global server default as defined by [`Ruleset::server_default`].
     push_rules: Ruleset,
+
+    /// Event types that get no push actions, see
+    /// [`crate::ClientBuilder::silent_event_types`].
+    silent_event_types: Vec<String>,
 }
 
 impl PushContext {
     /// Create a new [`PushContext`] from its inner components.
     pub fn new(push_condition_room_ctx: PushConditionRoomCtx, push_rules: Ruleset) -> Self {
-        Self { push_condition_room_ctx, push_rules }
+        Self { push_condition_room_ctx, push_rules, silent_event_types: Vec::new() }
+    }
+
+    /// Give events of these types no push actions, whatever push rule matches
+    /// them; see [`crate::ClientBuilder::silent_event_types`].
+    pub fn with_silent_event_types(mut self, event_types: Vec<String>) -> Self {
+        self.silent_event_types = event_types;
+        self
     }
 
     /// Compute the push rules for a given event.
     pub async fn for_event<T>(&self, event: &Raw<T>) -> Vec<Action> {
+        // A silent type never notifies, whatever rule matches it (a room's
+        // "all messages" rule matches every event).
+        if matrix_sdk_base::silent_event_types::is_silent(&self.silent_event_types, event) {
+            return Vec::new();
+        }
         self.push_rules.get_actions(event, &self.push_condition_room_ctx).await.to_owned()
     }
 
@@ -268,6 +286,11 @@ impl PushContext {
     #[doc(hidden)]
     #[instrument(skip_all)]
     pub async fn traced_for_event<T>(&self, event: &Raw<T>) -> Vec<Action> {
+        // As `for_event`.
+        if matrix_sdk_base::silent_event_types::is_silent(&self.silent_event_types, event) {
+            return Vec::new();
+        }
+
         let rules = self
             .push_rules
             .iter()
@@ -3777,7 +3800,10 @@ impl Room {
             return Ok(None);
         };
         let push_rules = self.client().account().push_rules().await?;
-        Ok(Some(PushContext::new(push_condition_room_ctx, push_rules)))
+        Ok(Some(
+            PushContext::new(push_condition_room_ctx, push_rules)
+                .with_silent_event_types(self.client.base_client().silent_event_types()),
+        ))
     }
 
     /// Get the push actions for the given event with the current room state.
@@ -4833,17 +4859,15 @@ impl Room {
             }
             DmRoomDefinition::TwoMembers => {
                 // If there is a single target and at most 2 active members,
-                // it's a DM. Try getting the calculated active service members
-                // count from the room info.
-                let active_service_member_count =
-                    self.active_service_members_count().unwrap_or_else(|| {
-                        // Otherwise just use an approximated value based on the
-                        // service members count.
-                        self.service_members().map(|members| members.len()).unwrap_or_default()
-                            as u64
-                    });
+                // it's a DM. Only the service members known to be active (from
+                // a stored member event or the heroes) are left out: the member
+                // hints may name users who were never in the room, and they
+                // must not make a larger room look like a DM.
+                let known_active_service_member_count =
+                    self.known_active_service_members_count().unwrap_or_default();
                 let has_at_most_two_active_members =
-                    self.active_members_count().saturating_sub(active_service_member_count) <= 2;
+                    self.active_members_count().saturating_sub(known_active_service_member_count)
+                        <= 2;
                 is_direct && has_at_most_two_active_members
             }
         }

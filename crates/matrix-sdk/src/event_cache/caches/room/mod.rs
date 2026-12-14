@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: `RFindMapOutcome::ReachedGap` also
+// covers a room without a single event, e.g. after a cache clear;
+// `RoomEventCache::latest_event_state_types`,
+// `RoomEventCache::latest_event_message_types`.
+
 pub mod pagination;
 mod state;
 mod updates;
@@ -60,6 +65,9 @@ pub(crate) enum RFindMapOutcome<O> {
     Found(O),
 
     /// No event matched before a gap: there may be more events to fetch.
+    ///
+    /// It's also the outcome for a room without a single event whose start
+    /// hasn't been reached by a back-pagination, e.g. after a cache clear.
     ReachedGap,
 
     /// No event matched, all the way to the start of the room.
@@ -121,6 +129,32 @@ impl RoomEventCache {
     /// Get the weak room of this [`RoomEventCache`].
     pub(super) fn weak_room(&self) -> &WeakRoom {
         &self.inner.weak_room
+    }
+
+    /// SPIRAL: the client's latest event state types
+    /// (`BaseClient::set_latest_event_state_types`); none once the room is
+    /// gone.
+    pub(crate) fn latest_event_state_types(
+        &self,
+    ) -> Arc<[matrix_sdk_base::latest_event_state_types::LatestEventStateType]> {
+        self.inner
+            .weak_room
+            .get()
+            .map(|room| room.client().base_client().latest_event_state_types())
+            .unwrap_or_else(|| Arc::new([]))
+    }
+
+    /// SPIRAL: the client's latest event message types
+    /// (`BaseClient::set_latest_event_message_types`); none once the room is
+    /// gone.
+    pub(crate) fn latest_event_message_types(
+        &self,
+    ) -> Arc<[matrix_sdk_base::latest_event_state_types::LatestEventMessageType]> {
+        self.inner
+            .weak_room
+            .get()
+            .map(|room| room.client().base_client().latest_event_message_types())
+            .unwrap_or_else(|| Arc::new([]))
     }
 
     /// Read all current events.

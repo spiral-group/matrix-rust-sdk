@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: its back-paginations name their
+// consumer.
+
 //! Sweeps every joined room, back-paginating message history to populate the
 //! search index (and the event cache) with a few months of history.
 //!
@@ -27,7 +30,8 @@ use tracing::{debug, info, trace, warn};
 use super::{
     EventCache,
     back_pagination_queue::{
-        BATCH_SIZE, BackPaginationQueue, BackPaginationRequest, BackPaginationStopReason, Priority,
+        BATCH_SIZE, BackPaginationQueue, BackPaginationRequest, BackPaginationStopReason, Consumer,
+        Priority,
     },
     caches::pagination::BackPaginationOutcome,
 };
@@ -263,6 +267,7 @@ fn enqueue(
     queue.enqueue(BackPaginationRequest {
         room_id,
         priority: Priority::Low,
+        consumer: Consumer::Search,
         stop: Box::new(stop_when_older_than(max_age)),
         batch_size: BATCH_SIZE,
         max_batches: Some(SEARCH_MAX_BATCHES_PER_ROOM),

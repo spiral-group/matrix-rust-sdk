@@ -1,0 +1,1079 @@
+[
+  {"id": "sse-01", "area": "sse", "from": "PlatformSyncServiceTests:33", "chunks": ["event: ready\ndata: {\"position\":\"p0\",\"fresh\":true}\n\n: keepalive\n\nid: p1\nevent: limited\ndata: {\"position\":\"p2\"}\n\n"], "expect": [{"event": "ready", "data": "{\"position\":\"p0\",\"fresh\":true}"}, {"event": "limited", "data": "{\"position\":\"p2\"}"}]},
+  {"id": "sse-02", "area": "sse", "from": "derived: chunk borders are the network's (R1)", "chunks": ["ev", "ent: rea", "dy\r", "\ndata:{\"position\"", ":\"p0\",\"fresh\":false}\r\n", "\r\n"], "expect": [{"event": "ready", "data": "{\"position\":\"p0\",\"fresh\":false}"}]},
+  {"id": "sse-03", "area": "sse", "from": "derived: WHATWG, an event cut at the end is dropped", "chunks": ["event: ready\ndata: {\"position\":\"p0\",\"fresh\":true}\n\nevent: changes\ndata: {\"position\":\"p1\""], "expect": [{"event": "ready", "data": "{\"position\":\"p0\",\"fresh\":true}"}]},
+  {"id": "sse-04", "area": "sse", "from": "derived: the server's keepalive and unknown fields dispatch nothing", "chunks": [":\n\n:\n\nretry: 5\n\nid: 9-1\n\nevent: limited\n\ndata: a\ndata: b\n\n"], "expect": [{"event": "message", "data": "a\nb"}]},
+  {"id": "wire-01", "area": "wire", "from": "PlatformSyncServiceTests:33", "event": "changes", "data": "{\"position\": \"p1\", \"changes\": [{\"kind\": \"feed.counts\", \"post\": \"01933F2A-7C2E-7B44-9A51-3F1E2D4C5B01\", \"likes\": 3, \"comments\": 1, \"shares\": 0}, {\"kind\": \"agent.updated\", \"agent\": \"A1\", \"space\": \"s1\"}, {\"kind\": \"approval.changed\", \"approval\": \"ap1\"}, {\"kind\": \"agent.tools\", \"agent\": \"a1\"}, {\"kind\": \"agent.rooms\", \"agent\": \"a1\", \"room\": \"!R:spiral.md\"}, {\"kind\": \"notification.seen\"}, {\"kind\": \"feed.counts\", \"post\": \"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01\"}, {\"kind\": \"feed.post_published\", \"post\": \"01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01\", \"author\": \"@ann:spiral.md\"}]}", "expect": {"changes": "p1", "list": [{"kind": "feed.counts", "post": "01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01", "likes": 3, "comments": 1, "shares": 0}, {"kind": "agent.updated", "agent": "a1", "space": "s1"}, {"kind": "approval.changed", "approval": "ap1"}, {"other": "agent.tools"}, {"kind": "agent.rooms", "agent": "a1", "room": "!R:spiral.md"}, {"kind": "notification.seen"}, {"other": "feed.counts"}, {"kind": "feed.post_published", "post": "01933f2a-7c2e-7b44-9a51-3f1e2d4c5b01", "author": "@ann:spiral.md"}]}},
+  {"id": "wire-02", "area": "wire", "from": "PlatformSyncServiceTests:208", "event": "changes", "data": "{\"position\":7,\"changes\":[{\"kind\":\"feed.post_published\",\"post\":\"P1\",\"author\":\"@ann:spiral.md\"},{\"kind\":\"feed.post_state\",\"post\":\"p1\",\"state\":\"held\"},{\"kind\":\"feed.post_state\",\"post\":\"p1\",\"state\":\"gone\"},{\"kind\":\"feed.post_updated\",\"post\":\"p1\"},{\"kind\":\"feed.counts\",\"post\":\"p1\",\"likes\":1,\"comments\":2,\"shares\":3,\"newer\":true},{\"kind\":\"feed.comment_added\",\"post\":\"p1\",\"comment\":\"C1\",\"parent\":null},{\"kind\":\"feed.comment_removed\",\"post\":\"p1\",\"comment\":\"c1\"},{\"kind\":\"feed.viewer_like\",\"post\":\"p1\",\"liked\":true},{\"kind\":\"feed.hidden\",\"post\":\"p1\"},{\"kind\":\"feed.unhidden\",\"post\":\"p1\"},{\"kind\":\"feed.blocks\"},{\"kind\":\"feed.activity\"},{\"kind\":\"feed.notice\"}]}", "expect": {"changes": "7", "list": [{"kind": "feed.post_published", "post": "p1", "author": "@ann:spiral.md"}, {"kind": "feed.post_state", "post": "p1", "state": "held"}, {"kind": "feed.post_state", "post": "p1", "state": "gone"}, {"kind": "feed.post_updated", "post": "p1"}, {"kind": "feed.counts", "post": "p1", "likes": 1, "comments": 2, "shares": 3}, {"kind": "feed.comment_added", "post": "p1", "comment": "c1"}, {"kind": "feed.comment_removed", "post": "p1", "comment": "c1"}, {"kind": "feed.viewer_like", "post": "p1", "liked": true}, {"kind": "feed.hidden", "post": "p1"}, {"kind": "feed.unhidden", "post": "p1"}, {"kind": "feed.blocks"}, {"kind": "feed.activity"}, {"kind": "feed.notice"}]}},
+  {"id": "wire-03", "area": "wire", "from": "PlatformSyncServiceTests:246", "event": "changes", "data": "{\"position\":\"p\",\"changes\":[{\"kind\":\"feed.mentions\",\"post\":\"p1\"},{\"post\":\"no kind\"},{\"kind\":\"feed.viewer_like\",\"post\":\"p1\"},{\"kind\":\"feed.blocks\"}]}", "expect": {"changes": "p", "list": [{"other": "feed.mentions"}, {"other": "feed.viewer_like"}, {"kind": "feed.blocks"}]}},
+  {"id": "wire-04a", "area": "wire", "from": "PlatformSyncServiceTests:246", "event": "ready", "data": "{\"fresh\":true}", "expect": null},
+  {"id": "wire-04b", "area": "wire", "from": "PlatformSyncServiceTests:246", "event": "poll_votes", "data": "{}", "expect": null},
+  {"id": "wire-04c", "area": "wire", "from": "PlatformSyncServiceTests:246", "event": "message", "data": "{\"position\":\"p\"}", "expect": null},
+  {"id": "wire-04d", "area": "wire", "from": "PlatformSyncServiceTests:246", "event": "limited", "data": null, "expect": null},
+  {"id": "wire-05", "area": "wire", "from": "PlatformSyncServiceTests:75", "event": "ready", "data": "{\"position\":\"8125-4417\",\"fresh\":false}", "expect": {"ready": "8125-4417", "fresh": false}},
+  {"id": "err-01", "area": "status_map", "from": "PlatformSyncServiceTests:114,135", "cases": [
+    {"status": 429, "type": "/errors/too-many-requests", "retry_after": 7, "error": {"kind": "rate_limited", "retry_after": 7}},
+    {"status": 503, "type": "/errors/service-unavailable", "error": {"kind": "temporarily_unavailable", "retry_after": null}},
+    {"status": 400, "type": "/errors/validation-failed", "error": {"kind": "invalid_position"}},
+    {"status": 404, "type": "/errors/not-found", "error": {"kind": "unavailable"}},
+    {"status": 404, "error": {"kind": "server", "status": 404}},
+    {"status": 401, "type": "/errors/unauthorized", "error": {"kind": "unauthorized"}},
+    {"status": 403, "error": {"kind": "server", "status": 403}},
+    {"status": 500, "error": {"kind": "server", "status": 500}},
+    {"status": 502, "error": {"kind": "server", "status": 502}}
+  ]},
+  {"id": "err-02", "area": "refusal", "from": "PlatformSyncServiceTests:196", "cases": [
+    {"error": {"kind": "unauthorized"}, "refusal": true},
+    {"error": {"kind": "invalid_position"}, "refusal": true},
+    {"error": {"kind": "untrusted_server"}, "refusal": true},
+    {"error": {"kind": "server", "status": 403}, "refusal": true},
+    {"error": {"kind": "server", "status": 404}, "refusal": true},
+    {"error": {"kind": "unavailable"}, "refusal": false},
+    {"error": {"kind": "transport"}, "refusal": false},
+    {"error": {"kind": "bad_response"}, "refusal": false},
+    {"error": {"kind": "rate_limited", "retry_after": null}, "refusal": false},
+    {"error": {"kind": "temporarily_unavailable", "retry_after": null}, "refusal": false},
+    {"error": {"kind": "server", "status": 408}, "refusal": false},
+    {"error": {"kind": "server", "status": 500}, "refusal": false}
+  ]},
+  {"id": "bo-01", "area": "backoff", "from": "PlatformSyncTests:170 and PlatformSync.swift:98-106", "cases": [
+    {"failures": 0, "wait_s": 1, "refusal_wait_s": 300},
+    {"failures": 1, "wait_s": 1, "refusal_wait_s": 300},
+    {"failures": 2, "wait_s": 2, "refusal_wait_s": 600},
+    {"failures": 3, "wait_s": 4, "refusal_wait_s": 1200},
+    {"failures": 4, "wait_s": 8, "refusal_wait_s": 1800},
+    {"failures": 5, "wait_s": 16, "refusal_wait_s": 1800},
+    {"failures": 6, "wait_s": 32, "refusal_wait_s": 1800},
+    {"failures": 7, "wait_s": 60, "refusal_wait_s": 1800},
+    {"failures": 20, "wait_s": 60, "refusal_wait_s": 1800}
+  ]},
+  {"id": "conn-01", "area": "connection", "from": "PlatformSyncTests:30", "steps": [
+    {"do": {"op": "start"}, "expect": {"effects": ["open:null"], "state": "connecting", "status": "updating"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}, "expect": {"state": "live", "position": "p0", "effects": ["feed.mark_everything_stale", "agents.mark_everything_stale"]}},
+    {"do": {"op": "frame", "event": "changes", "data": {"position": "p1", "changes": []}}, "expect": {"position": "p1", "effects": []}},
+    {"do": {"op": "ended", "after_ready_ms": 1800000}, "expect": {"effects": ["sleep:0"], "state": "live", "status": null}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:p1"], "state": "live", "status": null}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p1", "fresh": false}}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown"], "state": "live", "position": "p1"}}
+  ]},
+  {"id": "conn-02", "area": "connection", "from": "PlatformSyncTests:44", "steps": [
+    {"do": {"op": "start"}, "expect": {"effects": ["open:null"]}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}},
+    {"do": {"op": "ended", "after_ready_ms": 1800000}, "expect": {"effects": ["feed.mark_everything_stale", "agents.mark_everything_stale", "sleep:0"]}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:p0"]}},
+    {"do": {"op": "open_failed", "error": {"kind": "invalid_position"}}, "expect": {"effects": ["open:null"], "position": null}}
+  ]},
+  {"id": "conn-03", "area": "connection", "from": "PlatformSyncTests:67", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "transport"}}, "expect": {"effects": ["open:null", "sleep:1000"], "state": "waiting:1:offline", "status": "no_connection"}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:null"], "state": "connecting"}},
+    {"do": {"op": "open_failed", "error": {"kind": "transport"}}, "expect": {"effects": ["sleep:2000"], "state": "waiting:2:offline"}},
+    {"do": {"op": "stop"}, "expect": {"state": "idle", "status": null, "effects": ["close"]}}
+  ]},
+  {"id": "conn-04a", "area": "connection", "from": "PlatformSyncTests:80", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "rate_limited", "retry_after": null}}, "expect": {"state": "waiting:1:online", "status": "updating", "effects": ["open:null", "sleep:1000"]}}
+  ]},
+  {"id": "conn-04b", "area": "connection", "from": "PlatformSyncTests:80", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "server", "status": 500}}, "expect": {"state": "waiting:1:online", "status": "updating", "effects": ["open:null", "sleep:1000"]}}
+  ]},
+  {"id": "conn-04c", "area": "connection", "from": "PlatformSyncTests:80", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "server", "status": 408}}, "expect": {"state": "waiting:1:online", "status": "updating", "effects": ["open:null", "sleep:1000"]}}
+  ]},
+  {"id": "conn-04d", "area": "connection", "from": "PlatformSyncTests:80", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "temporarily_unavailable", "retry_after": null}}, "expect": {"state": "waiting:1:online", "status": "updating", "effects": ["open:null", "sleep:1000"]}}
+  ]},
+  {"id": "conn-04e", "area": "connection", "from": "PlatformSyncTests:80", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "bad_response"}}, "expect": {"state": "waiting:1:online", "status": "updating", "effects": ["open:null", "sleep:1000"]}}
+  ]},
+  {"id": "conn-05", "area": "connection", "from": "PlatformSyncTests:92", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "broke", "error": "transport"}, "expect": {"state": "waiting:1:offline", "status": "no_connection"}}
+  ]},
+  {"id": "conn-06", "area": "connection", "from": "PlatformSyncTests:92", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "ended"}, "expect": {"state": "waiting:1:online", "status": "updating"}}
+  ]},
+  {"id": "conn-07", "area": "connection", "from": "PlatformSyncTests:108", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "broke", "error": "bad_response"}, "expect": {"state": "waiting:1:online", "status": "updating"}}
+  ]},
+  {"id": "conn-08a", "area": "connection", "from": "PlatformSyncTests:124", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "unauthorized"}}, "expect": {"state": "refused", "status": null, "effects": ["open:null", "sleep:300000"]}},
+    {"do": {"op": "foreground"}, "expect": {"state": "connecting", "effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "close", "open:null"]}}
+  ]},
+  {"id": "conn-08b", "area": "connection", "from": "PlatformSyncTests:124", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "server", "status": 403}}, "expect": {"state": "refused", "status": null, "effects": ["open:null", "sleep:300000"]}},
+    {"do": {"op": "foreground"}, "expect": {"state": "connecting", "effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "close", "open:null"]}}
+  ]},
+  {"id": "conn-08c", "area": "connection", "from": "PlatformSyncTests:124", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "server", "status": 404}}, "expect": {"state": "refused", "status": null, "effects": ["open:null", "sleep:300000"]}},
+    {"do": {"op": "foreground"}, "expect": {"state": "connecting", "effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "close", "open:null"]}}
+  ]},
+  {"id": "conn-08d", "area": "connection", "from": "PlatformSyncTests:124", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "untrusted_server"}}, "expect": {"state": "refused", "status": null, "effects": ["open:null", "sleep:300000"]}},
+    {"do": {"op": "foreground"}, "expect": {"state": "connecting", "effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "close", "open:null"]}}
+  ]},
+  {"id": "conn-09", "area": "connection", "from": "PlatformSyncTests:143", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "unauthorized"}}, "expect": {"state": "refused", "effects": ["open:null", "sleep:300000"]}},
+    {"do": {"op": "timer"}, "expect": {"state": "refused", "status": null, "effects": ["open:null"]}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}, "expect": {"state": "live"}}
+  ]},
+  {"id": "conn-10", "area": "connection", "from": "PlatformSyncTests:170", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "rate_limited", "retry_after": 9}}, "expect": {"effects": ["open:null", "sleep:9000"], "state": "waiting:1:online"}}
+  ]},
+  {"id": "conn-11", "area": "connection", "from": "PlatformSyncTests:180", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "unavailable"}}, "expect": {"effects": ["open:null"], "state": "idle", "status": null}},
+    {"do": {"op": "foreground"}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "open:null"], "state": "connecting"}}
+  ]},
+  {"id": "conn-12", "area": "connection", "from": "PlatformSyncTests:192", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p4", "fresh": true}}},
+    {"do": {"op": "background"}, "expect": {"state": "idle", "effects": ["open:null", "feed.mark_everything_stale", "agents.mark_everything_stale", "close"]}},
+    {"do": {"op": "foreground"}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "open:p4"], "state": "connecting"}}
+  ]},
+  {"id": "conn-13", "area": "connection", "from": "PlatformSyncTests:208", "steps": [
+    {"do": {"op": "start", "background": true}, "expect": {"effects": [], "state": "idle"}},
+    {"do": {"op": "foreground"}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown", "open:null"]}}
+  ]},
+  {"id": "conn-14", "area": "connection", "from": "PlatformSyncTests:223", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": false}}, "expect": {"effects": ["open:null", "feed.reread_stale_shown", "agents.reread_stale_shown"]}},
+    {"do": {"op": "frame", "event": "limited", "data": {"position": "p9"}}, "expect": {"effects": ["feed.mark_everything_stale", "agents.mark_everything_stale"], "position": "p9", "state": "live"}}
+  ]},
+  {"id": "conn-15", "area": "connection", "from": "PlatformSyncTests:249,264", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p1", "fresh": false}}},
+    {"do": {"op": "frame", "event": "changes", "data": {"position": "p2", "changes": [{"kind": "made.up"}, {"kind": "agent.usage", "agent": "a1"}, {"kind": "feed.counts", "post": "p1", "likes": 5, "comments": 6, "shares": 7}]}}, "expect": {"effects": ["open:null", "feed.reread_stale_shown", "agents.reread_stale_shown", "feed.apply:feed.counts", "agents.apply:agent.usage"], "position": "p2"}}
+  ]},
+  {"id": "conn-16", "area": "connection", "from": "PlatformSync.swift:179-190 (a ready stream that ends within 5 s is a failure)", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}},
+    {"do": {"op": "ended", "after_ready_ms": 4999}, "expect": {"state": "waiting:1:online", "effects": ["open:null", "feed.mark_everything_stale", "agents.mark_everything_stale", "sleep:1000"]}},
+    {"do": {"op": "timer"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": false}}},
+    {"do": {"op": "broke", "error": "transport", "after_ready_ms": 5000}, "expect": {"state": "waiting:1:offline", "effects": ["open:p0", "feed.reread_stale_shown", "agents.reread_stale_shown", "sleep:1000"]}}
+  ]},
+  {"id": "conn-17", "area": "connection", "from": "PlatformSync.swift:204-212 (failures are counted across kinds)", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "transport"}}},
+    {"do": {"op": "timer"}},
+    {"do": {"op": "open_failed", "error": {"kind": "transport"}}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:null", "sleep:1000", "open:null", "sleep:2000", "open:null"]}},
+    {"do": {"op": "open_failed", "error": {"kind": "unauthorized"}}, "expect": {"state": "refused", "effects": ["sleep:1200000"]}}
+  ]},
+  {"id": "conn-18", "area": "connection", "from": "1.0.4 defect 21, W4 § 8.4 (the server's end waits a random part, quietly)", "given": {"jitter_ms": 1500}, "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}},
+    {"do": {"op": "ended", "after_ready_ms": 1800000}, "expect": {"effects": ["open:null", "feed.mark_everything_stale", "agents.mark_everything_stale", "sleep:1500"], "state": "live", "status": null}},
+    {"do": {"op": "foreground"}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown"], "state": "live"}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:p0"], "state": "live", "status": null}}
+  ]},
+  {"id": "conn-19", "area": "connection", "from": "1.0.4 defect 21, W4 § 8.4 (every wait before a reconnect adds the random part)", "given": {"jitter_ms": 700}, "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "open_failed", "error": {"kind": "transport"}}, "expect": {"effects": ["open:null", "sleep:1700"], "state": "waiting:1:offline"}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:null"], "state": "connecting"}},
+    {"do": {"op": "open_failed", "error": {"kind": "rate_limited", "retry_after": 9}}, "expect": {"effects": ["sleep:9700"], "state": "waiting:2:online"}},
+    {"do": {"op": "timer"}},
+    {"do": {"op": "open_failed", "error": {"kind": "unauthorized"}}, "expect": {"effects": ["open:null", "sleep:1200700"], "state": "refused"}}
+  ]},
+  {"id": "conn-20", "area": "connection", "from": "1.0.4 defect 19, W4 § 8.1 (a resumed stream re-reads the feed's stale screens too)", "steps": [
+    {"do": {"op": "start"}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": true}}},
+    {"do": {"op": "broke", "error": "transport", "after_ready_ms": 60000}},
+    {"do": {"op": "timer"}, "expect": {"effects": ["open:null", "feed.mark_everything_stale", "agents.mark_everything_stale", "sleep:1000", "open:p0"]}},
+    {"do": {"op": "frame", "event": "ready", "data": {"position": "p0", "fresh": false}}, "expect": {"effects": ["feed.reread_stale_shown", "agents.reread_stale_shown"], "state": "live"}}
+  ]},
+  {"id": "feed-01", "area": "feed", "from": "FeedStoreTests:37", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 4, "comments": 2, "shares": 1}]}, "expect": {"posts": {"p5": {"likes": 4, "comments": 2, "shares": 1}}}},
+    {"do": {"op": "begin_like", "post": "p5"}, "expect": {"returned": true}},
+    {"do": {"op": "begin_like", "post": "p5"}, "expect": {"returned": false}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 5, "liked": true}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 4, "comments": 3, "shares": 1}, {"kind": "feed.viewer_like", "post": "p5", "liked": false}]}, "expect": {"posts": {"p5": {"likes": 5, "comments": 3, "shares": 1, "liked": true}}}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "refused", "likes": 4, "liked": false}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.viewer_like", "post": "p5", "liked": true}]}, "expect": {"posts": {"p5": {"liked": true}}}}
+  ]},
+  {"id": "feed-02", "area": "feed", "from": "FeedStoreTests:55", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 1, "liked": true}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 9, "shares": 0}]}, "expect": {"posts": {"p5": {"likes": 1, "liked": true, "comments": 9}}}}
+  ]},
+  {"id": "feed-03", "area": "feed", "from": "FeedStoreTests:70", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 3, "liked": true}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.viewer_like", "post": "p5", "liked": true}, {"kind": "feed.counts", "post": "p5", "likes": 3, "comments": 0, "shares": 0}, {"kind": "feed.viewer_like", "post": "p5", "liked": false}, {"kind": "feed.counts", "post": "p5", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "answered", "likes": 3, "liked": true}, "expect": {"posts": {"p5": {"likes": 2, "liked": false}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 3, "comments": 0, "shares": 0, "liked": true}]}, "expect": {"posts": {"p5": {"likes": 2, "liked": false}}}}
+  ]},
+  {"id": "feed-04", "area": "feed", "from": "FeedStoreTests:93", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 3, "liked": true}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.viewer_like", "post": "p5", "liked": true}, {"kind": "feed.counts", "post": "p5", "likes": 3, "comments": 0, "shares": 0}, {"kind": "feed.viewer_like", "post": "p5", "liked": false}, {"kind": "feed.counts", "post": "p5", "likes": 2, "comments": 0, "shares": 0}, {"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 5, "shares": 0}}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "answered", "likes": 3, "liked": true}, "expect": {"posts": {"p5": {"likes": 2, "liked": false, "comments": 5}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 3, "comments": 0, "shares": 0, "liked": true}]}, "expect": {"posts": {"p5": {"likes": 2, "liked": false}}}}
+  ]},
+  {"id": "feed-05", "area": "feed", "from": "FeedStoreTests:120", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 3, "liked": true}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.viewer_like", "post": "p5", "liked": true}, {"kind": "feed.counts", "post": "p5", "likes": 3, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "refused", "likes": 2, "liked": false}, "expect": {"posts": {"p5": {"likes": 3, "liked": true}}}}
+  ]},
+  {"id": "feed-06", "area": "feed", "from": "FeedStoreTests:137", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 3, "liked": true}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "answered", "likes": 3, "liked": true}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}, "expect": {"posts": {"p5": {"likes": 3, "liked": true}}}}
+  ]},
+  {"id": "feed-07", "area": "feed", "from": "FeedStoreTests:151", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 2, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "begin_like", "post": "p5"}},
+    {"do": {"op": "set_likes", "post": "p5", "likes": 3, "liked": true}},
+    {"do": {"op": "end_like", "post": "p5", "outcome": "refused", "likes": 2, "liked": false}, "expect": {"posts": {"p5": {"likes": 2, "liked": false}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 3, "comments": 0, "shares": 0, "liked": true}]}, "expect": {"posts": {"p5": {"likes": 3, "liked": true}}}}
+  ]},
+  {"id": "feed-08", "area": "feed", "from": "FeedStoreTests:169", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p3", "author": "@oth:spiral.md"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}, {"kind": "feed.hidden", "post": "p3"}, {"kind": "feed.counts", "post": "p7", "likes": 5, "comments": 4, "shares": 3}]}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p3", "author": "@oth:spiral.md"}, {"id": "p7", "author": "@me:spiral.md", "mine": true, "likes": 1, "comments": 1}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5", "p3"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7", "p5"], "next": null}, "expect": {"lists": {"latest": ["p7"], "own_posts": ["p7"]}, "posts": {"p5": {"state": "gone"}, "p3": {"hidden": true}, "p7": {"likes": 5, "comments": 4, "shares": 3}}}}
+  ]},
+  {"id": "feed-09", "area": "feed", "from": "FeedStoreTests:190", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 5, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 6, "comments": 0, "shares": 0}}, "expect": {"posts": {"p5": {"likes": 6}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 7, "comments": 0, "shares": 0}]}, "expect": {"posts": {"p5": {"likes": 7}}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p7", "likes": 9, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "mark_everything_stale"}},
+    {"do": {"op": "upsert", "posts": [{"id": "p7", "author": "@me:spiral.md", "mine": true, "likes": 2}]}, "expect": {"posts": {"p7": {"likes": 2}}}}
+  ]},
+  {"id": "feed-10a", "area": "feed", "from": "FeedStoreTests:208 (gone)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 5, "comments": 0, "shares": 0}}, "expect": {"posts": {"p5": {"state": "gone"}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 5, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}, "expect": {"lists": {"latest": ["p7"]}}}
+  ]},
+  {"id": "feed-10b", "area": "feed", "from": "FeedStoreTests:208 (counts)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 6, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 5, "comments": 0, "shares": 0}}, "expect": {"posts": {"p5": {"likes": 6}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 5, "comments": 0, "shares": 0}]}, "expect": {"posts": {"p5": {"likes": 6}}}}
+  ]},
+  {"id": "feed-11", "area": "feed", "from": "FeedStoreTests:233", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 0, "comments": 3, "shares": 0}]}},
+    {"do": {"op": "send_comment", "post": "p5", "key": "k1"}, "expect": {"effects": ["create_comment:k1"]}},
+    {"do": {"op": "comment_result", "key": "k1", "comment": {"id": "c2"}}, "expect": {"posts": {"p5": {"comments": 4}}, "pending_comments": []}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 2, "shares": 0}]}, "expect": {"posts": {"p5": {"comments": 3}}}}
+  ]},
+  {"id": "feed-12", "area": "feed", "from": "FeedStoreTests:248", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "not_found"}, "expect": {"lists": {"latest": ["p7"]}, "posts": {"p5": {"state": "gone"}}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}, "expect": {"lists": {"latest": ["p7", "p5"]}, "posts": {"p5": {"state": "visible"}}}}
+  ]},
+  {"id": "feed-13", "area": "feed", "from": "FeedStoreTests:263", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.viewer_like", "post": "p5", "liked": true}]}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}, "expect": {"posts": {"p5": {"liked": true}}}}
+  ]},
+  {"id": "feed-14", "area": "feed", "from": "FeedStoreTests:271", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}]}, "expect": {"lists": {"latest": ["p7"], "author|@olena:spiral.md": []}, "posts": {"p5": {"state": "gone"}}}}
+  ]},
+  {"id": "feed-15", "area": "feed", "from": "FeedStoreTests:281", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p7"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p7", "state": "held"}]}, "expect": {"effects": ["post:p7"], "lists": {"latest": ["p5"], "own_posts": ["p7"]}, "posts": {"p7": {"state": "held"}}}}
+  ]},
+  {"id": "feed-16", "area": "feed", "from": "FeedStoreTests:295", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p9", "author": "@x:spiral.md"}, {"id": "p7", "author": "@me:spiral.md", "mine": true}, {"id": "p1", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p9", "p7", "p1"], "next": "next"}},
+    {"do": {"op": "set_list", "list": "author|@me:spiral.md", "ids": ["p1"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p7", "state": "held"}]}, "expect": {"lists": {"latest": ["p9", "p1"]}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p7", "state": "visible"}]}, "expect": {"lists": {"latest": ["p9", "p7", "p1"], "author|@me:spiral.md": ["p7", "p1"]}}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p9"], "next": "next"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p1", "state": "held"}, {"kind": "feed.post_state", "post": "p1", "state": "visible"}]}, "expect": {"lists": {"latest": ["p9"], "author|@me:spiral.md": ["p7", "p1"]}}}
+  ]},
+  {"id": "feed-17", "area": "feed", "from": "FeedStoreTests:317", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}]}, "expect": {"lists": {"latest": ["p7"]}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "visible"}]}, "expect": {"effects": ["list:latest"], "lists": {"latest": ["p7"], "author|@olena:spiral.md": []}, "stale": {"author|@olena:spiral.md": true}}}
+  ]},
+  {"id": "feed-18", "area": "feed", "from": "FeedStoreTests:338", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "visible"}, {"kind": "feed.post_published", "post": "p5", "author": "@olena:spiral.md"}]}, "expect": {"new_posts": 0}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p95", "state": "visible"}, {"kind": "feed.post_published", "post": "p95", "author": "@olena:spiral.md"}]}, "expect": {"new_posts": 1}}
+  ]},
+  {"id": "feed-19", "area": "feed", "from": "FeedStoreTests:350", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "gone"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_state", "post": "p5", "state": "visible"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "not_found"}, "expect": {"posts": {"p5": {"state": "gone"}}}}
+  ]},
+  {"id": "feed-20", "area": "feed", "from": "FeedStoreTests:362", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.hidden", "post": "p5"}]}, "expect": {"posts": {"p5": {"hidden": true}}, "lists": {"latest": ["p7"], "author|@olena:spiral.md": []}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.unhidden", "post": "p5"}]}, "expect": {"posts": {"p5": {"hidden": false}}, "effects": ["list:latest"], "stale": {"author|@olena:spiral.md": true}}}
+  ]},
+  {"id": "feed-21", "area": "feed", "from": "FeedStoreTests:384", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": []}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}, {"kind": "feed.post_updated", "post": "p5"}, {"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-22", "area": "feed", "from": "FeedStoreTests:403", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "p5"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}, "expect": {"effects": [], "posts": {"p5": {"state": "visible", "likes": 0}}}},
+    {"do": {"op": "stop_post", "post": "p5"}},
+    {"do": {"op": "show_post", "post": "p5"}, "expect": {"effects": ["post:p5"]}}
+  ]},
+  {"id": "feed-23", "area": "feed", "from": "FeedStoreTests:413", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "set_list", "list": "comments|p5", "ids": [], "next": null}},
+    {"do": {"op": "set_list", "list": "likers|p5", "ids": [], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.comment_added", "post": "p5", "comment": "c"}]}, "expect": {"stale": {"comments|p5": true, "likers|p5": false}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.counts", "post": "p5", "likes": 3, "comments": 0, "shares": 0}]}, "expect": {"stale": {"likers|p5": true}}}
+  ]},
+  {"id": "feed-24", "area": "feed", "from": "FeedStoreTests:427", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_published", "post": "n1", "author": "@new:spiral.md"}]}, "expect": {"stale": {"author|@new:spiral.md": false}, "new_posts": 1}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_published", "post": "n2", "author": "@me:spiral.md"}]}, "expect": {"new_posts": 1, "stale": {"own_posts": true}}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["n1", "p7", "p5"], "next": null}, "expect": {"new_posts": 0}}
+  ]},
+  {"id": "feed-25", "area": "feed", "from": "FeedStoreTests:434", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "set_list", "list": "notices", "ids": [], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"stale": {"latest": true, "own_posts": true, "author|@olena:spiral.md": true, "notices": false}}}
+  ]},
+  {"id": "feed-26", "area": "feed", "from": "FeedStoreTests:444", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "connection", "state": "waiting:1:online"}, "expect": {"effects": ["badge:activity", "badge:notices"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}},
+    {"do": {"op": "connection", "state": "connecting"}, "expect": {"effects": []}},
+    {"do": {"op": "connection", "state": "waiting:2:online"}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}},
+    {"do": {"op": "connection", "state": "waiting:3:offline"}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-27", "area": "feed", "from": "FeedStoreTests:468", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "connection", "state": "connecting"}, "expect": {"effects": []}},
+    {"do": {"op": "connection", "state": "refused"}, "expect": {"effects": ["badge:activity", "badge:notices"]}}
+  ]},
+  {"id": "feed-28", "area": "feed", "from": "FeedStoreTests:478", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "show_post", "post": "p7"}},
+    {"do": {"op": "show_post", "post": "unheld"}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["list:latest", "badge:activity", "badge:notices"], "stale": {"own_posts": true}}},
+    {"do": {"op": "show_list", "list": "own_posts"}, "expect": {"effects": ["list:own_posts"]}}
+  ]},
+  {"id": "feed-29", "area": "feed", "from": "FeedStoreTests:508", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "connection", "state": "live"}, "expect": {"status": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"status": "updating"}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"status": null}}
+  ]},
+  {"id": "feed-30", "area": "feed", "from": "FeedStoreTests:527", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "publish", "key": "k1", "text": "New"}, "expect": {"pending_posts": [{"key": "k1", "delivery": "sending"}], "effects": ["create_post:k1"]}},
+    {"do": {"op": "publish_result", "key": "k1", "post": {"id": "p8", "author": "@me:spiral.md", "mine": true}}, "expect": {"pending_posts": [], "lists": {"latest": ["p8", "p7", "p5"], "own_posts": ["p8", "p7"]}, "effects": ["delete_draft:k1"]}}
+  ]},
+  {"id": "feed-31", "area": "feed", "from": "FeedStoreTests:549", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "publish", "key": "k1", "text": "Again"}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "duplicate"}, "expect": {"pending_posts": [{"key": "k1", "delivery": "failed:duplicate"}], "effects": ["create_post:k1"]}},
+    {"do": {"op": "retry_post", "key": "k1"}, "expect": {"effects": ["create_post:k1"]}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "transport"}, "expect": {"pending_posts": [{"key": "k1", "delivery": "failed:transport"}]}},
+    {"do": {"op": "discard_post", "key": "k1"}, "expect": {"pending_posts": [], "effects": ["delete_draft:k1"]}}
+  ]},
+  {"id": "feed-32", "area": "feed", "from": "FeedStore.swift:759-765 (no iOS test found)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "publish", "key": "k1", "text": "B"}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "idempotency_key_reused", "new_key": "k2"}, "expect": {"pending_posts": [{"key": "k2", "delivery": "failed:idempotency_key_reused"}], "effects": ["create_post:k1", "list:latest", "save_draft:k2"], "stale": {"own_posts": true}}}
+  ]},
+  {"id": "feed-33", "area": "feed", "from": "FeedStoreTests:568", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "set_list", "list": "comments|p5", "ids": [], "next": null}},
+    {"do": {"op": "send_comment", "post": "p5", "key": "k1"}, "expect": {"pending_comments": [{"key": "k1", "delivery": "sending"}]}},
+    {"do": {"op": "comment_result", "key": "k1", "comment": {"id": "c1"}}, "expect": {"pending_comments": [], "lists": {"comments|p5": ["c1"]}, "posts": {"p5": {"comments": 1}}}}
+  ]},
+  {"id": "feed-34", "area": "feed", "from": "FeedStoreTests:587", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "send_comment", "post": "p5", "key": "k1"}},
+    {"do": {"op": "comment_result", "key": "k1", "error": "transport"}, "expect": {"pending_comments": [{"key": "k1", "delivery": "failed:transport"}], "posts": {"p5": {"comments": 0}}}},
+    {"do": {"op": "send_comment", "post": "p5", "key": "k1"}, "expect": {"effects": ["create_comment:k1", "create_comment:k1"], "pending_comments": [{"key": "k1", "delivery": "sending"}]}}
+  ]},
+  {"id": "feed-35", "area": "feed", "from": "FeedStore.swift:877-895 (no iOS test found)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "upsert_comments", "comments": [{"id": "c1"}, {"id": "c2", "reply_to": "c1"}]}},
+    {"do": {"op": "set_list", "list": "comments|p5", "ids": ["c1", "c2"], "next": null}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 2, "shares": 0}]}},
+    {"do": {"op": "remove_comment", "post": "p5", "comment": "c1"}, "expect": {"lists": {"comments|p5": ["c2"]}, "reply_to": {"c2": null}, "posts": {"p5": {"comments": 1}}}}
+  ]},
+  {"id": "feed-36", "area": "feed", "from": "FeedStore.swift:553-560 (a failed list re-read waits for its next show)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["list:latest", "badge:activity"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": false}, "expect": {"effects": [], "stale": {"latest": true}, "lists": {"latest": ["p7", "p5"]}}},
+    {"do": {"op": "stop_list", "list": "latest"}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": ["list:latest"]}}
+  ]},
+  {"id": "feed-37", "area": "feed", "from": "FeedStore.swift:535-562 (changes during a list re-read ask once more)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["list:latest", "badge:activity"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}, {"kind": "feed.unhidden", "post": "p5"}]}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"effects": [], "stale": {"latest": false}}}
+  ]},
+  {"id": "feed-38", "area": "feed", "from": "FeedStore.swift:529-533 (a post never held is not read by the store)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_post", "post": "unheld"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "unheld"}]}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-39", "area": "feed", "from": "1.0.4 defect 19, W4 § 8.1 (a failed re-read is read again on a resumed stream)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "upsert", "posts": [{"id": "p9", "author": "@olena:spiral.md"}]}},
+    {"do": {"op": "show_post", "post": "p9"}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["list:latest", "post:p9", "badge:activity", "badge:notices"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": false}, "expect": {"stale": {"latest": true}}},
+    {"do": {"op": "finish_post", "post": "p9", "result": "error"}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["list:latest", "post:p9", "badge:activity"], "stale": {"latest": false}}},
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}},
+    {"do": {"op": "finish_post", "post": "p9", "result": {"id": "p9", "author": "@olena:spiral.md"}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-40", "area": "feed", "from": "1.0.4 defect 19 (a stale post comes with the list being read; what isn't shown waits for its show)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.unhidden", "post": "p5"}]}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": false}, "expect": {"stale": {"latest": true, "author|@olena:spiral.md": true}}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["list:latest"]}}
+  ]},
+  {"id": "feed-41", "area": "feed", "from": "FeedStore.swift b4bca8320, 7e2dd8e46 (an edited failed post sent before goes under a key of its own)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "publish", "key": "k1"}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "transport"}, "expect": {"effects": ["create_post:k1"]}},
+    {"do": {"op": "revise_post", "key": "k1", "new_key": "k2"}, "expect": {"returned": "k2", "effects": ["list:latest"], "pending_posts": [{"key": "k2", "delivery": "failed:transport"}], "stale": {"own_posts": true}}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}},
+    {"do": {"op": "publish", "key": "k2"}, "expect": {"effects": ["create_post:k2"], "pending_posts": [{"key": "k2", "delivery": "sending"}]}},
+    {"do": {"op": "publish_result", "key": "k2", "post": {"id": "p8", "author": "@me:spiral.md", "mine": true}}, "expect": {"effects": ["delete_draft:k2"], "pending_posts": []}}
+  ]},
+  {"id": "feed-42", "area": "feed", "from": "FeedStore.swift 7e2dd8e46, 019cdff57 (a key never sent keeps the edit; a post on its way is not revised)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "publish", "key": "k1"}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "idempotency_key_reused", "new_key": "k2"}, "expect": {"pending_posts": [{"key": "k2", "delivery": "failed:idempotency_key_reused"}]}},
+    {"do": {"op": "revise_post", "key": "k2", "new_key": "k3"}, "expect": {"returned": "k2", "effects": ["create_post:k1", "save_draft:k2"], "pending_posts": [{"key": "k2", "delivery": "failed:idempotency_key_reused"}]}},
+    {"do": {"op": "publish", "key": "k2"}},
+    {"do": {"op": "revise_post", "key": "k2", "new_key": "k4"}, "expect": {"returned": "k2", "effects": ["create_post:k2"], "pending_posts": [{"key": "k2", "delivery": "sending"}]}}
+  ]},
+  {"id": "feed-43", "area": "feed", "from": "FeedStore.swift 019cdff57 (an edit given up puts the row back under its key)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "author|@olena:spiral.md", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "own_posts", "ids": ["p7"], "next": null}},
+    {"do": {"op": "publish", "key": "k1"}},
+    {"do": {"op": "publish_result", "key": "k1", "error": "transport"}},
+    {"do": {"op": "revise_post", "key": "k1", "new_key": "k2"}, "expect": {"returned": "k2"}},
+    {"do": {"op": "restore_post", "original": "k1", "from": "k9"}, "expect": {"returned": false}},
+    {"do": {"op": "restore_post", "original": "k1", "from": "k2"}, "expect": {"returned": true, "pending_posts": [{"key": "k1", "delivery": "failed:transport"}]}},
+    {"do": {"op": "revise_post", "key": "k1", "new_key": "k3"}, "expect": {"returned": "k3"}},
+    {"do": {"op": "restore_post", "original": "k1", "from": "k3"}},
+    {"do": {"op": "retry_post", "key": "k1"}, "expect": {"effects": ["create_post:k1", "create_post:k1"], "pending_posts": [{"key": "k1", "delivery": "sending"}]}},
+    {"do": {"op": "restore_post", "original": "k5", "from": "k1"}, "expect": {"returned": false}}
+  ]},
+  {"id": "feed-44", "area": "feed", "from": "1.0.4 defect 19, review (a list's stale tail comes with its reads, not post by post; a read on its way is read once more if it fails)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}, {"id": "p9", "author": "@olena:spiral.md"}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5", "p9"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["list:latest", "badge:activity", "badge:notices"]}},
+    {"do": {"op": "upsert", "posts": [{"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"effects": [], "stale": {"latest": false}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}, "expect": {"effects": []}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": {"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}}, "expect": {"effects": []}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.unhidden", "post": "p5"}]}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": false}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": false}, "expect": {"effects": [], "stale": {"latest": true}}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.unhidden", "post": "p9"}]}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"effects": [], "stale": {"latest": false}}}
+  ]},
+  {"id": "feed-45", "area": "feed", "from": "1.0.4 defect 19, review round 2 (a post a shown list holds, its first read on its way at a resume, is read once more if that read fails)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.post_updated", "post": "p5"}]}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}, "expect": {"effects": ["post:p5"]}},
+    {"do": {"op": "finish_post", "post": "p5", "result": "error"}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-46", "area": "feed", "from": "1.0.4 (a block or an unblock moves the server's unread count both ways: the Feed badge is read as on feed.activity, though Activity was never opened)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p5"], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"latest": true, "activity": false}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"]}}
+  ]},
+  {"id": "feed-47", "area": "feed", "from": "1.0.4 (a block while Activity shows reads the list, which brings the badge: no badge read of its own)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "activity", "ids": [], "next": null}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["list:activity"], "stale": {"latest": true}}}
+  ]},
+  {"id": "feed-48", "area": "feed", "from": "1.0.4 (a block while Activity is held but not shown marks it stale and reads the badge; the list is read when it shows)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p5"], "next": null}},
+    {"do": {"op": "set_list", "list": "activity", "ids": [], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"latest": true, "activity": true}}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": ["list:activity"]}}
+  ]},
+  {"id": "feed-49", "area": "feed", "from": "1.0.4 (a change of what a badge counts while its read is on its way reads it once more after, as a list read does)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}, {"kind": "feed.blocks"}]}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.notice"}]}, "expect": {"effects": ["badge:notices"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.notice"}]}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}, "expect": {"effects": ["badge:notices"]}}
+  ]},
+  {"id": "feed-50", "area": "feed", "from": "1.0.4 (missed changes during a badge read read it once more after it, as a list read on its way)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["badge:notices"]}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-51", "area": "feed", "from": "1.0.4 (a badge read again after a change waits for nothing when its list shows by the answer: the list's read brings the count)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "set_list", "list": "activity", "ids": [], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": []}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": ["list:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-52", "area": "feed", "from": "1.0.4 (a badge read again after a change is read again when its list shown meanwhile is hidden by the answer)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "set_list", "list": "activity", "ids": [], "next": null}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": []}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": ["list:activity"]}},
+    {"do": {"op": "stop_list", "list": "activity"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": ["badge:activity"]}}
+  ]},
+  {"id": "feed-53", "area": "feed", "from": "1.0.4 hardening (RELEASE-1.0.4 line 107: a list a screen showed is marked by a change while its first page, the app's own read, may be on its way; the return reads it, and the badge waits for that read)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": []}},
+    {"do": {"op": "stop_list", "list": "activity"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"activity": true}}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": ["list:activity"], "stale": {"activity": false}}},
+    {"do": {"op": "set_list", "list": "activity", "ids": ["a1"], "next": null}, "expect": {"effects": [], "stale": {"activity": false}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "set_list", "list": "activity", "ids": ["a2"], "next": null}},
+    {"do": {"op": "finish_list", "list": "activity", "ok": true}, "expect": {"effects": [], "stale": {"activity": false}, "lists": {"activity": ["a2"]}}}
+  ]},
+  {"id": "feed-54", "area": "feed", "from": "1.0.4 hardening (RELEASE-1.0.4 line 107: the old first page answering while its screen is away keeps the mark, and its badge is read again after it)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "show_list", "list": "activity"}},
+    {"do": {"op": "stop_list", "list": "activity"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"activity": true}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "set_list", "list": "activity", "ids": ["a1"], "next": null}, "expect": {"effects": ["badge:activity"], "stale": {"activity": true}, "lists": {"activity": ["a1"]}}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": ["list:activity"]}},
+    {"do": {"op": "set_list", "list": "activity", "ids": ["a2"], "next": null}, "expect": {"effects": []}},
+    {"do": {"op": "finish_list", "list": "activity", "ok": true}, "expect": {"effects": [], "stale": {"activity": false}}}
+  ]},
+  {"id": "feed-55", "area": "feed", "from": "1.0.4 hardening (a held list's read on its way when its screen leaves: a change made since stays marked after the answer)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p5"], "next": null}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.unhidden", "post": "p5"}]}, "expect": {"effects": ["list:latest"]}},
+    {"do": {"op": "stop_list", "list": "latest"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"latest": true}}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p5"], "next": null}},
+    {"do": {"op": "finish_list", "list": "latest", "ok": true}, "expect": {"effects": [], "stale": {"latest": true}}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": ["list:latest"]}}
+  ]},
+  {"id": "feed-56", "area": "feed", "from": "1.0.4 hardening (a next page written while the list is off screen keeps a mark made while it was away)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "upsert", "posts": [{"id": "p5", "author": "@olena:spiral.md", "likes": 0, "comments": 0, "shares": 0}, {"id": "p7", "author": "@me:spiral.md", "mine": true}]}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5"], "next": "c1"}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.blocks"}]}, "expect": {"effects": ["badge:activity"], "stale": {"latest": true}}},
+    {"do": {"op": "set_list", "list": "latest", "ids": ["p7", "p5", "p3"], "next": null}, "expect": {"effects": [], "stale": {"latest": true}, "lists": {"latest": ["p7", "p5", "p3"]}}},
+    {"do": {"op": "show_list", "list": "latest"}, "expect": {"effects": ["list:latest"]}}
+  ]},
+  {"id": "feed-57", "area": "feed", "from": "1.0.4 hardening (RELEASE-1.0.4 line 108: a badge read on its way at a resume is read once more if it fails, as a list's and a post's; a failure with no resume during it waits for the next)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}, "expect": {"effects": []}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": true}, "expect": {"effects": []}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "feed.notice"}]}, "expect": {"effects": ["badge:notices"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "notices", "ok": true}, "expect": {"effects": []}}
+  ]},
+  {"id": "feed-58", "area": "feed", "from": "1.0.4 hardening (RELEASE-1.0.4 line 108: a badge read on its way at a resume that fails while its list shows is not read on its own; the list's first read brings the count, and the failure is read on a later resume off screen)", "given": {"me": "@me:spiral.md"}, "steps": [
+    {"do": {"op": "apply", "changes": [{"kind": "feed.activity"}]}, "expect": {"effects": ["badge:activity"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}},
+    {"do": {"op": "show_list", "list": "activity"}, "expect": {"effects": []}},
+    {"do": {"op": "finish_badge", "badge": "activity", "ok": false}, "expect": {"effects": []}},
+    {"do": {"op": "stop_list", "list": "activity"}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["badge:activity"]}}
+  ]},
+  {"id": "ag-01", "area": "kinds", "from": "AgentsStoreTests:45", "shown": ["spaces", "agent|a1", "activity|a1|all", "activity|a2|all", "usage|a1", "usage|a2", "blocks|a1", "outreach|a1|-", "needs_action", "hub_activity", "public_profile|@alice:spiral.md", "room_tools|!room:spiral.md", "tools_catalog|a1|!room:spiral.md", "ai_consent", "edit_schema|a1", "approval|ap1", "approval|ap2"], "cases": [
+    {"change": {"kind": "agent.updated", "agent": "a1", "space": "s1"}, "rereads": ["spaces", "agent|a1"]},
+    {"change": {"kind": "agent.config", "agent": "a1"}, "rereads": ["spaces", "agent|a1"]},
+    {"change": {"kind": "space.updated", "space": "s1"}, "rereads": ["spaces"]},
+    {"change": {"kind": "agent.rooms", "agent": "a1", "room": "!room:spiral.md"}, "rereads": ["spaces", "agent|a1", "room_tools|!room:spiral.md", "tools_catalog|a1|!room:spiral.md"]},
+    {"change": {"kind": "agent.tools", "agent": "a1", "room": "!room:spiral.md"}, "rereads": ["spaces", "agent|a1", "room_tools|!room:spiral.md"]},
+    {"change": {"kind": "agent.activity", "agent": "a1"}, "rereads": ["activity|a1|all", "hub_activity"]},
+    {"change": {"kind": "agent.activity"}, "rereads": ["activity|a1|all", "activity|a2|all", "hub_activity"]},
+    {"change": {"kind": "agent.usage", "agent": "a1"}, "rereads": ["usage|a1"]},
+    {"change": {"kind": "agent.usage"}, "rereads": ["usage|a1", "usage|a2"]},
+    {"change": {"kind": "agent.blocks", "agent": "a1"}, "rereads": ["blocks|a1"]},
+    {"change": {"kind": "agent.outreach", "agent": "a1"}, "rereads": ["outreach|a1|-"]},
+    {"change": {"kind": "approval.changed", "approval": "ap1"}, "rereads": ["needs_action", "approval|ap1"]},
+    {"change": {"kind": "verification.changed", "verification": "v1", "agent": "a1"}, "rereads": ["needs_action", "agent|a1"]},
+    {"change": {"kind": "notification.visitor", "message": "m1"}, "rereads": ["needs_action"]},
+    {"change": {"kind": "notification.seen"}, "rereads": ["needs_action"]},
+    {"change": {"kind": "profile.public", "agent": "a1"}, "rereads": ["public_profile|@alice:spiral.md"]}
+  ]},
+  {"id": "ag-02", "area": "agents", "from": "AgentsStoreTests:81", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "usage|a1"}, "expect": {"effects": ["read:usage|a1"]}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v1"}},
+    {"do": {"op": "stop", "resource": "usage|a1"}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.usage", "agent": "a1"}]}, "expect": {"effects": [], "stale": {"usage|a1": true}}},
+    {"do": {"op": "show", "resource": "usage|a1"}, "expect": {"effects": ["read:usage|a1"], "stale": {"usage|a1": false}}}
+  ]},
+  {"id": "ag-03", "area": "agents", "from": "AgentsStoreTests:98", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "usage|a1"}, "expect": {"effects": ["read:usage|a1"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.usage", "agent": "a1"}]}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.usage", "agent": "a1"}, {"kind": "agent.usage", "agent": "a1"}]}, "expect": {"effects": []}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v1"}, "expect": {"effects": ["read:usage|a1"]}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v2"}, "expect": {"effects": [], "values": {"usage|a1": "v2"}}}
+  ]},
+  {"id": "ag-04", "area": "agents", "from": "AgentsStoreTests:115", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "usage|a1"}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v1"}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.usage", "agent": "a1"}]}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "server_503"}, "expect": {"values": {"usage|a1": "v1"}, "read_state": {"usage|a1": "loaded"}, "stale": {"usage|a1": true}}},
+    {"do": {"op": "show", "resource": "usage|a2"}},
+    {"do": {"op": "finish", "resource": "usage|a2", "result": "server_503"}, "expect": {"read_state": {"usage|a2": "failed"}}}
+  ]},
+  {"id": "ag-05", "area": "agents", "from": "AgentsStoreTests:140", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "agent|a1"}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": "v1"}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.updated", "agent": "a1"}]}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "not_found"}, "expect": {"values": {"agent|a1": null}, "failures": {"agent|a1": "not_found"}, "stale": {"agent|a1": false}, "effects": ["read:agent|a1", "read:agent|a1"]}}
+  ]},
+  {"id": "ag-06", "area": "agents", "from": "AgentsStoreTests:163", "given": {"retry_ms": [10, 20]}, "steps": [
+    {"do": {"op": "show", "resource": "needs_action"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}, "expect": {"effects": ["retry:needs_action:10"]}},
+    {"do": {"op": "retry_due", "resource": "needs_action"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}, "expect": {"effects": ["retry:needs_action:20"]}},
+    {"do": {"op": "retry_due", "resource": "needs_action"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}, "expect": {"effects": [], "stale": {"needs_action": true}}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "ok", "value": "one"}, "expect": {"values": {"needs_action": "one"}, "stale": {"needs_action": false}}}
+  ]},
+  {"id": "ag-07", "area": "agents", "from": "AgentsStoreTests:181", "given": {"retry_ms": [30]}, "steps": [
+    {"do": {"op": "show", "resource": "needs_action"}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}, "expect": {"effects": ["read:needs_action:1", "retry:needs_action:30"]}},
+    {"do": {"op": "stop", "resource": "needs_action"}, "expect": {"effects": ["cancel_retry:needs_action"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}}
+  ]},
+  {"id": "ag-08", "area": "agents", "from": "AgentsStoreTests:197", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "hub_activity"}, "expect": {"effects": ["read:hub_activity:25"]}},
+    {"do": {"op": "finish", "resource": "hub_activity", "result": "ok", "value": "page", "needs_action": "one"}, "expect": {"values": {"needs_action": "one"}, "effects": []}}
+  ]},
+  {"id": "ag-09", "area": "agents", "from": "AgentsStoreTests:209", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "needs_action"}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "ok", "value": "one"}},
+    {"do": {"op": "show", "resource": "hub_activity"}, "expect": {"effects": ["read:needs_action:1", "read:hub_activity:25"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "approval.changed", "approval": "ap1"}]}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "ok", "value": "none"}, "expect": {"values": {"needs_action": "none"}}},
+    {"do": {"op": "finish", "resource": "hub_activity", "result": "ok", "value": "page", "needs_action": "one"}, "expect": {"values": {"needs_action": "none"}, "stale": {"needs_action": false}}}
+  ]},
+  {"id": "ag-10", "area": "agents", "from": "AgentsStoreTests:262", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "usage|a1"}},
+    {"do": {"op": "show", "resource": "blocks|a1", "owner": "t"}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v"}},
+    {"do": {"op": "finish", "resource": "blocks|a1", "result": "ok", "value": {"ids": []}}},
+    {"do": {"op": "stop", "resource": "blocks|a1", "owner": "t"}, "expect": {"effects": ["read:usage|a1", "read:blocks|a1:50"]}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["read:usage|a1"], "status": null}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v2"}},
+    {"do": {"op": "show", "resource": "blocks|a1", "owner": "t"}, "expect": {"effects": ["read:blocks|a1:50"]}}
+  ]},
+  {"id": "ag-11", "area": "agents", "from": "AgentsStoreTests:283", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "usage|a1"}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v"}},
+    {"do": {"op": "connection", "state": "live"}, "expect": {"status": null}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"status": "updating"}},
+    {"do": {"op": "finish", "resource": "usage|a1", "result": "ok", "value": "v"}, "expect": {"status": null}}
+  ]},
+  {"id": "ag-12", "area": "agents", "from": "AgentsStoreTests:302", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "activity|a1|all"}, "expect": {"effects": ["read:activity|a1|all:25"]}},
+    {"do": {"op": "finish", "resource": "activity|a1|all", "result": "ok", "value": {"ids": ["row-00", "row-01", "row-02", "row-03", "row-04", "row-05", "row-06", "row-07", "row-08", "row-09", "row-10", "row-11", "row-12", "row-13", "row-14", "row-15", "row-16", "row-17", "row-18", "row-19", "row-20", "row-21", "row-22", "row-23", "row-24", "row-25", "row-26", "row-27", "row-28", "row-29", "row-30", "row-31", "row-32", "row-33", "row-34", "row-35", "row-36", "row-37", "row-38", "row-39"]}}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.activity", "agent": "a1"}]}, "expect": {"effects": ["read:activity|a1|all:40"]}}
+  ]},
+  {"id": "ag-13", "area": "agents", "from": "AgentsStoreTests:416", "given": {"retry_ms": [10]}, "steps": [
+    {"do": {"op": "show", "resource": "spaces"}},
+    {"do": {"op": "finish", "resource": "spaces", "result": "ok", "value": {"v": "Anna", "agents": ["a1"]}}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.config", "agent": "a1"}]}, "expect": {"effects": ["read:spaces", "read:spaces"]}},
+    {"do": {"op": "finish", "resource": "spaces", "result": "partial", "value": {"v": "Anna", "agents": ["a1"]}}, "expect": {"effects": ["retry:spaces:10"], "stale": {"spaces": true}}},
+    {"do": {"op": "retry_due", "resource": "spaces"}, "expect": {"effects": ["read:spaces"]}},
+    {"do": {"op": "finish", "resource": "spaces", "result": "ok", "value": {"v": "Renamed", "agents": ["a1"]}}, "expect": {"values": {"spaces": {"v": "Renamed", "agents": ["a1"]}}, "stale": {"spaces": false}}}
+  ]},
+  {"id": "ag-14", "area": "agents", "from": "AgentsStoreTests:537", "given": {"retry_ms": [1]}, "steps": [
+    {"do": {"op": "show", "resource": "room_tools|!room:spiral.md"}},
+    {"do": {"op": "finish", "resource": "room_tools|!room:spiral.md", "result": "server_503"}, "expect": {"effects": ["read:room_tools|!room:spiral.md", "retry:room_tools|!room:spiral.md:1"], "read_state": {"room_tools|!room:spiral.md": "failed"}}},
+    {"do": {"op": "retry_due", "resource": "room_tools|!room:spiral.md"}, "expect": {"effects": ["read:room_tools|!room:spiral.md"], "read_state": {"room_tools|!room:spiral.md": "failed"}}},
+    {"do": {"op": "refresh", "resource": "room_tools|!room:spiral.md"}, "expect": {"effects": [], "read_state": {"room_tools|!room:spiral.md": "loading"}}}
+  ]},
+  {"id": "ag-15", "area": "agents", "from": "AgentsStoreTests:571", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "spaces"}},
+    {"do": {"op": "finish", "resource": "spaces", "result": "server_503"}, "expect": {"read_state": {"spaces": "failed"}}},
+    {"do": {"op": "refresh", "resource": "spaces"}, "expect": {"read_state": {"spaces": "loading"}, "effects": ["read:spaces", "retry:spaces:2000", "read:spaces"]}}
+  ]},
+  {"id": "ag-16", "area": "agents", "from": "AgentsStoreTests:673", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}, "expect": {"effects": ["read:ai_consent"]}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}},
+    {"do": {"op": "stop", "resource": "ai_consent"}},
+    {"do": {"op": "show", "resource": "ai_consent"}, "expect": {"effects": []}}
+  ]},
+  {"id": "ag-17", "area": "agents", "from": "AgentsStoreTests:687", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}},
+    {"do": {"op": "reread", "resource": "ai_consent"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "server_503"}, "expect": {"values": {"ai_consent": "granted"}, "failures": {"ai_consent": "server_503"}}},
+    {"do": {"op": "reread", "resource": "ai_consent"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "refused"}, "expect": {"values": {"ai_consent": "refused"}, "failures": {"ai_consent": null}}}
+  ]},
+  {"id": "ag-18", "area": "agents", "from": "AgentsStoreTests:705", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}, "expect": {"effects": ["read:ai_consent"]}},
+    {"do": {"op": "reread", "resource": "ai_consent"}, "expect": {"effects": []}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}, "expect": {"effects": ["read:ai_consent"]}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}, "expect": {"effects": []}}
+  ]},
+  {"id": "ag-19", "area": "agents", "from": "AgentsStoreTests:722", "given": {}, "steps": [
+    {"do": {"op": "consent_written", "ok": true, "value": "granted"}, "expect": {"values": {"ai_consent": "granted"}, "effects": []}}
+  ]},
+  {"id": "ag-20a", "area": "agents", "from": "AgentsStoreTests:735 (the older read answers)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}},
+    {"do": {"op": "consent_written", "ok": true, "value": "refused"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}, "expect": {"values": {"ai_consent": "refused"}, "failures": {"ai_consent": null}}}
+  ]},
+  {"id": "ag-20b", "area": "agents", "from": "AgentsStoreTests:735 (the older read fails)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}},
+    {"do": {"op": "consent_written", "ok": true, "value": "refused"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "server_503"}, "expect": {"values": {"ai_consent": "refused"}, "failures": {"ai_consent": null}}}
+  ]},
+  {"id": "ag-21", "area": "agents", "from": "AgentsStoreTests:754", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "granted"}},
+    {"do": {"op": "consent_written", "ok": false}, "expect": {"values": {"ai_consent": "granted"}, "effects": ["read:ai_consent", "read:ai_consent"]}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "ok", "value": "refused"}, "expect": {"values": {"ai_consent": "refused"}}}
+  ]},
+  {"id": "ag-22", "area": "agents", "from": "AgentsStoreTests:773", "given": {"retry_ms": [20]}, "steps": [
+    {"do": {"op": "show", "resource": "ai_consent"}},
+    {"do": {"op": "finish", "resource": "ai_consent", "result": "server_503"}, "expect": {"effects": ["read:ai_consent", "retry:ai_consent:20"]}},
+    {"do": {"op": "consent_written", "ok": true, "value": "granted"}},
+    {"do": {"op": "retry_due", "resource": "ai_consent"}, "expect": {"effects": [], "stale": {"ai_consent": false}, "failures": {"ai_consent": null}}}
+  ]},
+  {"id": "ag-23", "area": "agents", "from": "AgentsStoreTests:841", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "spaces"}, "expect": {"effects": ["read:spaces"]}},
+    {"do": {"op": "refresh", "resource": "spaces"}, "expect": {"effects": []}}
+  ]},
+  {"id": "ag-24", "area": "agents", "from": "AgentsStoreTests:861", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "spaces"}},
+    {"do": {"op": "show", "resource": "agent|a1"}},
+    {"do": {"op": "finish", "resource": "spaces", "result": "ok", "value": {"v": "Anna", "agents": ["a1"]}}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "Anna", "rooms": ["r"]}}, "expect": {"effects": ["read:spaces", "read:agent|a1"]}},
+    {"do": {"op": "own_edit", "agent": "a1", "v": "Bella"}, "expect": {"values": {"spaces": {"v": "Bella", "agents": ["a1"]}, "agent|a1": {"v": "Bella", "rooms": ["r"]}}, "effects": ["read:spaces", "read:agent|a1"]}}
+  ]},
+  {"id": "ag-25", "area": "agents", "from": "AgentsStoreTests:890", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "agent|a1"}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "Anna"}}},
+    {"do": {"op": "refresh", "resource": "agent|a1"}},
+    {"do": {"op": "own_edit", "agent": "a1", "v": "Bella"}, "expect": {"effects": ["read:agent|a1", "read:agent|a1"]}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "Anna"}}, "expect": {"values": {"agent|a1": {"v": "Bella"}}, "effects": ["read:agent|a1"]}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "server_500"}, "expect": {"values": {"agent|a1": {"v": "Bella"}}}}
+  ]},
+  {"id": "ag-26", "area": "agents", "from": "PlatformSyncTests:292", "given": {"retry_ms": []}, "steps": [
+    {"do": {"op": "show", "resource": "needs_action"}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "server_503"}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["read:needs_action:1"]}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "ok", "value": "none"}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": []}}
+  ]},
+  {"id": "ag-27", "area": "agents", "from": "AgentsStore.swift:704-717 (a hub answer also ends what waits being stale)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "needs_action"}},
+    {"do": {"op": "finish", "resource": "needs_action", "result": "ok", "value": "one"}},
+    {"do": {"op": "stop", "resource": "needs_action"}},
+    {"do": {"op": "apply", "changes": [{"kind": "approval.changed", "approval": "ap1"}]}, "expect": {"stale": {"needs_action": true}, "effects": ["read:needs_action:1"]}},
+    {"do": {"op": "show", "resource": "hub_activity"}},
+    {"do": {"op": "finish", "resource": "hub_activity", "result": "ok", "value": "page", "needs_action": "none"}, "expect": {"values": {"needs_action": "none"}, "stale": {"needs_action": false}}},
+    {"do": {"op": "show", "resource": "needs_action"}, "expect": {"effects": ["read:hub_activity:25"]}}
+  ]},
+  {"id": "ag-28", "area": "agents", "from": "AgentsStore.swift e27e31992, c1cb24752 (an open approval card reads itself on its change, a lost position and a resumed stream)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "approval|ap1"}, "expect": {"effects": ["read:approval|ap1"]}},
+    {"do": {"op": "finish", "resource": "approval|ap1", "result": "ok", "value": "pending"}},
+    {"do": {"op": "apply", "changes": [{"kind": "approval.changed", "approval": "ap2"}]}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "approval.changed", "approval": "ap1"}]}, "expect": {"effects": ["read:approval|ap1"]}},
+    {"do": {"op": "finish", "resource": "approval|ap1", "result": "transport"}, "expect": {"effects": ["retry:approval|ap1:2000"], "values": {"approval|ap1": "pending"}, "stale": {"approval|ap1": true}}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["cancel_retry:approval|ap1", "read:approval|ap1"]}},
+    {"do": {"op": "finish", "resource": "approval|ap1", "result": "ok", "value": "approved"}},
+    {"do": {"op": "mark_everything_stale"}, "expect": {"effects": ["read:approval|ap1"], "status": null}}
+  ]},
+  {"id": "ag-29", "area": "agents", "from": "AgentsStore.swift cf0675e26, 9fc93fa5a (one retry layer: a failure the app's requests retried waits for no timer)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "tools_catalog|a1|!r"}, "expect": {"effects": ["read:tools_catalog|a1|!r"]}},
+    {"do": {"op": "finish", "resource": "tools_catalog|a1|!r", "result": "server_503+retried"}, "expect": {"effects": [], "read_state": {"tools_catalog|a1|!r": "failed"}, "failures": {"tools_catalog|a1|!r": "server_503"}, "stale": {"tools_catalog|a1|!r": true}}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["read:tools_catalog|a1|!r"]}},
+    {"do": {"op": "finish", "resource": "tools_catalog|a1|!r", "result": "server_500"}, "expect": {"effects": ["retry:tools_catalog|a1|!r:2000"]}},
+    {"do": {"op": "refresh", "resource": "tools_catalog|a1|!r"}, "expect": {"effects": ["read:tools_catalog|a1|!r"]}},
+    {"do": {"op": "finish", "resource": "tools_catalog|a1|!r", "result": "server_503+retried"}, "expect": {"effects": ["cancel_retry:tools_catalog|a1|!r"], "failures": {"tools_catalog|a1|!r": "server_503"}, "stale": {"tools_catalog|a1|!r": true}}}
+  ]},
+  {"id": "ag-30", "area": "agents", "from": "AgentsStore.swift a2a9b9147, 56527f51d (an own write goes in at once; an older read doesn't undo it)", "given": {}, "steps": [
+    {"do": {"op": "own_write", "resource": "agent|a1", "v": "invited"}, "expect": {"effects": [], "values": {"agent|a1": null}}},
+    {"do": {"op": "show", "resource": "agent|a1"}, "expect": {"effects": ["read:agent|a1"]}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "unreachable"}}},
+    {"do": {"op": "reread", "resource": "agent|a1"}, "expect": {"effects": ["read:agent|a1"]}},
+    {"do": {"op": "own_write", "resource": "agent|a1", "v": "invited"}, "expect": {"effects": [], "values": {"agent|a1": {"v": "invited"}}}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "unreachable"}}, "expect": {"effects": ["read:agent|a1"], "values": {"agent|a1": {"v": "invited"}}}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "reachable"}}, "expect": {"effects": [], "values": {"agent|a1": {"v": "reachable"}}}}
+  ]},
+  {"id": "ag-31", "area": "agents", "from": "AgentsStore.swift e327569c6, 6ed800322 (a fresh read joins one on its way unless an own write since drops its answer)", "given": {}, "steps": [
+    {"do": {"op": "reread", "resource": "agent|a1"}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "one"}}, "expect": {"effects": ["read:agent|a1"]}},
+    {"do": {"op": "read_fresh", "resource": "agent|a1"}, "expect": {"effects": ["read:agent|a1"]}},
+    {"do": {"op": "read_fresh", "resource": "agent|a1"}, "expect": {"effects": []}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "two"}}, "expect": {"effects": [], "values": {"agent|a1": {"v": "two"}}}},
+    {"do": {"op": "read_fresh", "resource": "agent|a1"}, "expect": {"effects": ["read:agent|a1"]}},
+    {"do": {"op": "own_write", "resource": "agent|a1", "v": "mine"}, "expect": {"effects": [], "values": {"agent|a1": {"v": "mine"}}}},
+    {"do": {"op": "read_fresh", "resource": "agent|a1"}, "expect": {"effects": []}},
+    {"do": {"op": "finish", "resource": "agent|a1", "result": "ok", "value": {"v": "old"}}, "expect": {"effects": ["read:agent|a1"], "values": {"agent|a1": {"v": "mine"}}}}
+  ]},
+  {"id": "ag-32", "area": "agents", "from": "derived: a 403 is final, no wait of the core's follows (the room tools of a visitor DM its owner opens)", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "forbidden"}, "expect": {"effects": [], "read_state": {"room_tools|!dm:spiral.md": "failed"}, "failures": {"room_tools|!dm:spiral.md": "forbidden"}, "stale": {"room_tools|!dm:spiral.md": true}}},
+    {"do": {"op": "refresh", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"], "read_state": {"room_tools|!dm:spiral.md": "loading"}}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "forbidden"}, "expect": {"effects": [], "read_state": {"room_tools|!dm:spiral.md": "failed"}, "failures": {"room_tools|!dm:spiral.md": "forbidden"}}},
+    {"do": {"op": "stop", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": []}},
+    {"do": {"op": "show", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "forbidden"}, "expect": {"effects": [], "read_state": {"room_tools|!dm:spiral.md": "failed"}}}
+  ]},
+  {"id": "ag-33", "area": "agents", "from": "derived: a 404 is final, and what was read stays beside it", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "ok", "value": {"v": "one"}}, "expect": {"effects": []}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.tools", "agent": "a1", "room": "!dm:spiral.md"}]}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "not_found"}, "expect": {"effects": [], "read_state": {"room_tools|!dm:spiral.md": "loaded"}, "values": {"room_tools|!dm:spiral.md": {"v": "one"}}, "failures": {"room_tools|!dm:spiral.md": "not_found"}, "stale": {"room_tools|!dm:spiral.md": true}}},
+    {"do": {"op": "reread_stale_shown"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "not_found"}, "expect": {"effects": [], "values": {"room_tools|!dm:spiral.md": {"v": "one"}}}}
+  ]},
+  {"id": "ag-34", "area": "agents", "from": "derived: a 403 ends the wait an earlier failure left", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "server_500"}, "expect": {"effects": ["retry:room_tools|!dm:spiral.md:2000"]}},
+    {"do": {"op": "apply", "changes": [{"kind": "agent.tools", "agent": "a1", "room": "!dm:spiral.md"}]}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "forbidden"}, "expect": {"effects": ["cancel_retry:room_tools|!dm:spiral.md"], "read_state": {"room_tools|!dm:spiral.md": "failed"}, "failures": {"room_tools|!dm:spiral.md": "forbidden"}}}
+  ]},
+  {"id": "ag-35", "area": "agents", "from": "derived: a 500 is waited out 2, 5 and 15 s, then no more", "given": {}, "steps": [
+    {"do": {"op": "show", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "server_500"}, "expect": {"effects": ["retry:room_tools|!dm:spiral.md:2000"], "read_state": {"room_tools|!dm:spiral.md": "failed"}}},
+    {"do": {"op": "retry_due", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "server_500"}, "expect": {"effects": ["retry:room_tools|!dm:spiral.md:5000"]}},
+    {"do": {"op": "retry_due", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "server_500"}, "expect": {"effects": ["retry:room_tools|!dm:spiral.md:15000"]}},
+    {"do": {"op": "retry_due", "resource": "room_tools|!dm:spiral.md"}, "expect": {"effects": ["read:room_tools|!dm:spiral.md"]}},
+    {"do": {"op": "finish", "resource": "room_tools|!dm:spiral.md", "result": "server_500"}, "expect": {"effects": [], "read_state": {"room_tools|!dm:spiral.md": "failed"}, "failures": {"room_tools|!dm:spiral.md": "server_500"}, "stale": {"room_tools|!dm:spiral.md": true}}}
+  ]}
+]

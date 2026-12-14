@@ -1,5 +1,7 @@
 // Modified by the Spiral authors, 2026: the matrixrtc, spiral_agents,
-// spiral_apps, spiral_presence and spiral_profile modules.
+// spiral_app_state, spiral_apps, spiral_catalog, spiral_platform,
+// spiral_post, spiral_post_fetch, spiral_presence and spiral_profile
+// modules.
 
 #![recursion_limit = "256"]
 #![allow(unused_qualifications, clippy::new_without_default)]
@@ -42,7 +44,20 @@ mod session_verification;
 mod spaces;
 // SPIRAL (Brief 0066): Interactive Post timeline filter + relations FFI.
 mod spiral_agents;
+// Spiral (I2): the posts' state fold.
+mod spiral_app_state;
 mod spiral_apps;
+// Spiral (posts crate P4): the catalogue of ready posts.
+mod spiral_catalog;
+// Spiral (R1): the platform sync; its transport needs the native HTTP stack.
+#[cfg(not(target_family = "wasm"))]
+mod spiral_platform;
+// Spiral (posts crate P1): the artifact's container and its open.
+mod spiral_post;
+// Spiral (spiral.20): a post's artifact, read with its bound; it streams
+// the response, which needs the native HTTP stack.
+#[cfg(not(target_family = "wasm"))]
+mod spiral_post_fetch;
 mod spiral_presence;
 mod spiral_profile;
 mod store;

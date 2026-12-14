@@ -13,7 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Modified by the Spiral authors, 2026: exports MemberListRequest.
+// Modified by the Spiral authors, 2026: exports MemberListRequest;
+// silent_event_types; latest_event_state_types.
 
 #![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -40,12 +41,16 @@ pub mod deserialized_responses;
 mod error;
 pub mod event_cache;
 pub mod latest_event;
+// SPIRAL: state and message-like event types a client takes as a room's latest
+// event.
+pub mod latest_event_state_types;
 pub mod media;
 pub mod notification_settings;
 pub mod read_receipts;
 mod response_processors;
 mod room;
 
+pub mod silent_event_types;
 pub mod sliding_sync;
 
 #[cfg(feature = "unstable-msc4354")]

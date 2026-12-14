@@ -123,6 +123,23 @@ pub enum Error {
     #[error("the room membership of {0} call member(s) is not known")]
     UnknownCallMembers(usize),
 
+    /// A ring could not name whom it is for: the room's member list could
+    /// not be read, or not within the join's member-read bound. The join
+    /// failed before publishing anything, so nothing was sent.
+    #[error("the room's members could not be read to ring them")]
+    MembersUnavailable,
+
+    /// The join did not start its ring (or, without a ring, publish its
+    /// membership) within the join's time bound. Nothing was rung by this
+    /// join; a membership that may have been published is withdrawn.
+    #[error("joining the call timed out")]
+    JoinTimedOut,
+
+    /// The ring request did not answer within its own bound. It may have
+    /// rung; the membership it rang for is withdrawn.
+    #[error("the call notification was not confirmed in time")]
+    RingUnconfirmed,
+
     /// A payload could not be built or parsed.
     #[error(transparent)]
     Serialization(#[from] serde_json::Error),

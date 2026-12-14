@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: its back-paginations name their
+// consumer; tests that the «Not translated» marker and an Interactive Post
+// move mark nothing unread.
+
 //! # Client-side read receipts computation
 //!
 //! While Matrix servers have the ability to provide basic information about the
@@ -126,7 +130,7 @@ use tracing::{debug, instrument, trace, warn};
 
 use super::{
     super::back_pagination_queue::{
-        BATCH_SIZE, BackPaginationQueue, BackPaginationRequest, Priority,
+        BATCH_SIZE, BackPaginationQueue, BackPaginationRequest, Consumer, Priority,
     },
     event_linked_chunk::EventLinkedChunk,
 };
@@ -149,6 +153,7 @@ fn paginate_for_read_receipt(
     let request = BackPaginationRequest {
         room_id: room_id.to_owned(),
         priority: Priority::Normal,
+        consumer: Consumer::ReadReceipt,
         stop: Box::new(stop_on_event_ids(targets)),
         batch_size: BATCH_SIZE,
         max_batches: Some(READ_RECEIPT_MAX_BATCHES),
@@ -825,6 +830,54 @@ mod tests {
         // ... but a message from ourselves doesn't.
         let ev = f.text_msg("A").event_id(event_id!("$ida")).sender(user_id).into_raw_sync();
         assert!(marks_as_unread(&ev, user_id).not());
+    }
+
+    /// Spiral: an agent's «Not translated» marker (`com.spiral.tool.skipped`)
+    /// from somebody else is not news, so the room isn't unread for it.
+    /// A pin: upstream already leaves a custom type out, no Spiral code
+    /// makes this pass.
+    #[test]
+    fn test_spiral_tool_skipped_marker_does_not_mark_as_unread() {
+        let user_id = user_id!("@alice:example.org");
+        let marker = ruma::serde::Raw::new(&serde_json::json!({
+            "type": "com.spiral.tool.skipped",
+            "event_id": "$marker",
+            "sender": "@agent-a:example.org",
+            "origin_server_ts": 1,
+            "content": {
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$ida" },
+                "com.spiral.tool.skipped": { "kinds": ["translate"] }
+            }
+        }))
+        .unwrap()
+        .cast_unchecked();
+
+        assert!(marks_as_unread(&marker, user_id).not());
+    }
+
+    /// Spiral: an Interactive Post move (`com.spiral.app.action`) from
+    /// somebody else can be the room's latest event and lift it, but it is
+    /// not unread news: its push says whose turn it is. As received in the
+    /// clear and as decrypted, it is the same JSON here. A pin: upstream
+    /// already leaves a custom type out, no Spiral code makes this pass.
+    #[test]
+    fn test_spiral_move_does_not_mark_as_unread() {
+        let user_id = user_id!("@alice:example.org");
+        let action = ruma::serde::Raw::new(&serde_json::json!({
+            "type": "com.spiral.app.action",
+            "event_id": "$move",
+            "sender": "@bob:example.org",
+            "origin_server_ts": 1,
+            "content": {
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$post" },
+                "seq": 3,
+                "summary": { "line": "Bob placed X at 4" }
+            }
+        }))
+        .unwrap()
+        .cast_unchecked();
+
+        assert!(marks_as_unread(&action, user_id).not());
     }
 
     #[test]

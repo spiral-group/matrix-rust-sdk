@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: the active service members count is
+// recomputed after each sync.
+
 //! Extend `BaseClient` with capabilities to handle MSC4186.
 
 #[cfg(feature = "e2e-encryption")]
@@ -254,8 +257,15 @@ impl BaseClient {
         let mut context = processors::Context::default();
 
         // Now that all the rooms information have been saved, update the
-        // display name of the updated rooms (which relies on information stored
-        // in the database).
+        // active service members count and the display name of the updated
+        // rooms (which rely on information stored in the database).
+        processors::room::service_members::update_for_rooms(
+            &mut context,
+            &room_updates,
+            &self.state_store,
+        )
+        .await;
+
         processors::room::display_name::update_for_rooms(
             &mut context,
             &room_updates,
@@ -263,7 +273,8 @@ impl BaseClient {
         )
         .await;
 
-        // Save the new display name updates if any.
+        // Save the new active service members count and display name updates
+        // if any.
         processors::changes::save_only(context, &self.state_store, state_store_guard).await?;
 
         Ok(SyncResponse {
@@ -314,7 +325,7 @@ impl BaseClient {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
 
     use assert_matches::assert_matches;
     use matrix_sdk_test::async_test;
@@ -327,6 +338,7 @@ mod tests {
         events::{
             GlobalAccountDataEventContent, StateEventContent, StateEventType,
             direct::{DirectEventContent, DirectUserIdentifier, OwnedDirectUserIdentifier},
+            member_hints::MemberHintsEventContent,
             room::{
                 avatar::RoomAvatarEventContent,
                 canonical_alias::RoomCanonicalAliasEventContent,
@@ -2039,6 +2051,97 @@ mod tests {
         let status = heroes[0].status.as_ref().expect("Alice's status should be set");
         assert_eq!(status.text, "Away");
         assert_eq!(status.emoji, "🌴");
+    }
+
+    #[async_test]
+    async fn test_active_service_members_count_follows_a_group_in_sliding_sync() {
+        let client = logged_in_base_client(None).await;
+        let room_id = room_id!("!group:e.uk");
+        let own_user_id = client.session_meta().unwrap().user_id.to_owned();
+        let alice = owned_user_id!("@alice:e.uk");
+        let bob = owned_user_id!("@bob:e.uk");
+        let service = owned_user_id!("@service:e.uk");
+
+        // Given a group of us, Alice and Bob, whose hint names a service member
+        // who is joined too.
+        let mut room = http::response::Room::new();
+        for user_id in [&own_user_id, &alice, &bob, &service] {
+            set_room_joined(&mut room, user_id);
+        }
+        room.required_state.push(make_state_event(
+            &alice,
+            "",
+            MemberHintsEventContent::new(BTreeSet::from([service.clone()])),
+            None,
+        ));
+        room.joined_count = Some(uint!(4));
+        room.heroes = Some(vec![
+            http::response::Hero::new(alice.clone()),
+            http::response::Hero::new(bob.clone()),
+        ]);
+        client
+            .process_sliding_sync(
+                &response_with_room(room_id, room),
+                &RequestedRequiredStates::default(),
+                &client.state_store_lock().lock().await,
+            )
+            .await
+            .expect("Failed to process sync");
+
+        let client_room = client.get_room(room_id).expect("No room found");
+        assert_eq!(client_room.active_service_members_count(), Some(1));
+
+        // When Bob leaves.
+        let mut room_info_notable_update = client.room_info_notable_update_receiver();
+        let mut room = http::response::Room::new();
+        set_room_left(&mut room, &bob);
+        room.joined_count = Some(uint!(3));
+        client
+            .process_sliding_sync(
+                &response_with_room(room_id, room),
+                &RequestedRequiredStates::default(),
+                &client.state_store_lock().lock().await,
+            )
+            .await
+            .expect("Failed to process sync");
+
+        // Then the service member is still counted.
+        assert_eq!(client_room.active_service_members_count(), Some(1));
+        assert_eq!(client_room.active_members_count(), 3);
+        while let Ok(update) = room_info_notable_update.try_recv() {
+            assert!(
+                !update.reasons.contains(RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS),
+                "the count didn't change, so it isn't announced"
+            );
+        }
+
+        // When the service member leaves.
+        let mut room = http::response::Room::new();
+        set_room_left(&mut room, &service);
+        room.joined_count = Some(uint!(2));
+        client
+            .process_sliding_sync(
+                &response_with_room(room_id, room),
+                &RequestedRequiredStates::default(),
+                &client.state_store_lock().lock().await,
+            )
+            .await
+            .expect("Failed to process sync");
+
+        // Then it isn't counted any more, the change is announced and saved.
+        assert_eq!(client_room.active_service_members_count(), Some(0));
+        let stored = client
+            .state_store()
+            .get_room_infos(&RoomLoadSettings::One(room_id.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(stored[0].active_service_member_count(), Some(0));
+        let mut announced = false;
+        while let Ok(update) = room_info_notable_update.try_recv() {
+            announced |=
+                update.reasons.contains(RoomInfoNotableUpdateReasons::ACTIVE_SERVICE_MEMBERS);
+        }
+        assert!(announced);
     }
 
     #[async_test]

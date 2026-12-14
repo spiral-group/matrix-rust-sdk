@@ -16,14 +16,20 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
+    },
     time::Duration,
 };
 
 use matrix_sdk_base::deserialized_responses::{RawAnySyncOrStrippedState, RawSyncOrStrippedState};
-use matrix_sdk_common::executor::{JoinHandle, spawn};
+use matrix_sdk_common::{
+    executor::{JoinHandle, spawn},
+    timeout::timeout,
+};
 use ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedUserId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedUserId, UserId,
     api::{
         client::{
             delayed_events::{
@@ -44,7 +50,7 @@ use ruma::{
 };
 use serde::Deserialize;
 use serde_json::value::RawValue as RawJsonValue;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, oneshot};
 use tracing::{debug, info, instrument, warn};
 
 use super::{
@@ -59,7 +65,9 @@ use super::{
     },
     transport::{LiveKitTransport, TransportCredentials},
 };
-use crate::{Room, RoomState, config::RequestConfig, event_handler::EventHandlerDropGuard};
+use crate::{
+    Room, RoomMemberships, RoomState, config::RequestConfig, event_handler::EventHandlerDropGuard,
+};
 
 /// How long a freshly created key stays valid for a joining participant before
 /// we rotate instead of re-sharing. Mirrors Element Call's grace period.
@@ -108,6 +116,122 @@ const MEMBER_LIST_RELOAD_RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// How long receivers should consider an outgoing call notification valid.
 const NOTIFICATION_LIFETIME: Duration = Duration::from_secs(30);
+
+/// The most people a ring names; a ring for more mentions the room instead.
+///
+/// The apps ring only a DM or a small private room (8 people or fewer) and
+/// notify a bigger one without ringing. This ceiling is a guard against a
+/// caller that rings a big room anyway: naming everyone there could take a
+/// list of thousands and push the event past the homeserver's 64 KiB event
+/// size limit, so the call would fail. 64 user IDs of the longest allowed
+/// length (255 bytes) are about 16 KiB, well inside it. Above the ceiling the
+/// ring keeps its type but mentions the room, as a notification does, so it
+/// reaches only members whose push rules let the sender mention the room.
+const MAX_RING_MENTIONS: usize = 64;
+
+/// How long a ring may take to read the room's member list (`/members` when
+/// the list isn't complete) before the join gives up with
+/// [`Error::MembersUnavailable`], having sent nothing.
+///
+/// The read used to sit inside the apps' 15 s bound around the whole join,
+/// so a slow member list read as "couldn't join". Ten seconds is plenty for
+/// the list of a room small enough to ring (8 people or fewer) on a slow
+/// mobile link, and short enough that a person at a dial tone gets an
+/// honest "check your connection" rather than a long silence.
+const MEMBER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a join may take, from its start until its ring STARTS (or,
+/// without a ring, until its membership is published): transport discovery,
+/// the member read and the membership PUT share this one deadline. Past it
+/// the join answers [`Error::JoinTimedOut`], having rung nobody; a membership
+/// the PUT may have published is withdrawn.
+///
+/// It holds the member read's own ten seconds plus room for the two other
+/// round trips on a slow link.
+///
+/// What a join takes at most, with every bound below spent, which is what
+/// the apps' own outer ceiling (40 s) must stay above:
+/// - a failure answers within 33 s: the ring started at 20 s, ran out its 8 s,
+///   then the 5 s wait for the withdrawal; a failure before the ring answers
+///   within 25 s;
+/// - a success answers within 35 s: the ring started at 20 s and took 8 s, the
+///   waits for the delayed leave's staging 4 s and the first key round 3 s.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long the ring request may take once it has started inside
+/// [`JOIN_TIMEOUT`]. The deadline doesn't cut a ring that is out: on a slow
+/// encrypted send it takes seconds and may already have rung, so cutting it
+/// would answer "timed out" after the phones rang. A ring that answers in
+/// time joins; one that doesn't is [`Error::RingUnconfirmed`] (it may have
+/// rung) and its membership is withdrawn. In an encrypted room the request
+/// shares the room key first (`/keys/query`, `/keys/claim`, to-device),
+/// four round trips on a slow link.
+const RING_SEND_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long a join waits for the staging of its delayed leave before it
+/// answers. The staging runs in a task of its own and carries on past this:
+/// a staging that lands late records its delay id in the joined state and
+/// starts the heartbeat then (otherwise the leave the server holds would
+/// fire ~10 s into the call and every peer would see us leave and come
+/// back); one that lands after the call was left is cancelled.
+const DELAYED_LEAVE_STAGING_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Per attempt, a request of the clean-ups and the background staging,
+/// which run in tasks nobody waits on: long enough for a slow mobile link,
+/// short enough that one hung request doesn't keep a task alive for the
+/// client's default 30 s.
+const BACKGROUND_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a join waits for its first key round (the look-ups of call
+/// members the store can't place, then distributing the key) before it
+/// answers. The round runs in a task of its own and carries on past this;
+/// by then the ring is out, so it never fails the join: a round that fails
+/// leaves the peers it missed owed, and the owed-key retry tries again.
+const FIRST_ROUND_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a join that failed waits for the withdrawal of what it may have
+/// published before it answers. The withdrawal runs in a task of its own and
+/// carries on past this; the wait only lets a caller that ends the call on a
+/// failed join find the membership already gone in the common case.
+const JOIN_WITHDRAW_WAIT: Duration = Duration::from_secs(5);
+
+/// A request of the background withdrawal of an unfinished join (and of the
+/// cancel of a delayed leave staged too late): at most three attempts of
+/// [`BACKGROUND_REQUEST_TIMEOUT`] each. With a retry limit set the client
+/// retries a rate limit, a server error, a network error and a timeout
+/// alike, after its backoff or the server's `retry_after`. A withdrawal that
+/// one 429 defeated would leave the membership standing for its whole
+/// expiry (4 h), so it keeps the retries, bounded.
+fn withdrawal_request_config() -> RequestConfig {
+    RequestConfig::new().timeout(BACKGROUND_REQUEST_TIMEOUT).retry_limit(3)
+}
+
+/// The time bounds of a join, the constants above, and the delayed leave's
+/// heartbeat; tests shorten them.
+#[derive(Clone, Copy, Debug)]
+struct JoinBounds {
+    member_read: Duration,
+    join: Duration,
+    ring_send: Duration,
+    staging: Duration,
+    first_round: Duration,
+    withdraw_wait: Duration,
+    heartbeat: Duration,
+}
+
+impl Default for JoinBounds {
+    fn default() -> Self {
+        Self {
+            member_read: MEMBER_READ_TIMEOUT,
+            join: JOIN_TIMEOUT,
+            ring_send: RING_SEND_TIMEOUT,
+            staging: DELAYED_LEAVE_STAGING_TIMEOUT,
+            first_round: FIRST_ROUND_WAIT,
+            withdraw_wait: JOIN_WITHDRAW_WAIT,
+            heartbeat: DELAYED_LEAVE_HEARTBEAT,
+        }
+    }
+}
 
 /// Why a session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,24 +400,75 @@ struct SessionInner {
     /// overrides what was looked up.
     looked_up_members: std::sync::Mutex<BTreeMap<OwnedUserId, bool>>,
     updates: broadcast::Sender<MatrixRtcUpdate>,
+    /// Numbers each join, so the clean-up of an unfinished join can tell its
+    /// own `Joining` from a later join's after a `leave()` in between.
+    join_attempts: AtomicU64,
+    join_bounds: JoinBounds,
+    /// A join that was left while it joined found a newer join of this
+    /// session under way and left its possibly published membership to it
+    /// (same state key). Cleared when a later membership PUT replaces it;
+    /// a newer join that ends without publishing withdraws it instead.
+    stale_membership: AtomicBool,
+    /// The attempt of a join dropped after it joined whose call is still
+    /// joined, because the lock was busy when it was dropped
+    /// ([`NO_DROPPED_JOIN`] when none). A join that finds that call takes it
+    /// out instead of answering `Ok` as its duplicate.
+    dropped_join: AtomicU64,
+    /// The memberships this session has published, newest last (the last
+    /// [`PUBLISHED_MEMBERSHIPS_KEPT`]). Found in the store under our state
+    /// key while no join of this session is under way, each is ours and
+    /// older than our latest: a withdrawal goes ahead over it. Only another
+    /// handle's membership is one to leave standing.
+    published_memberships: std::sync::Mutex<std::collections::VecDeque<OwnedEventId>>,
+}
+
+/// [`SessionInner::dropped_join`] when no dropped join's call waits.
+const NO_DROPPED_JOIN: u64 = u64::MAX;
+
+/// How many of its own membership event ids a session keeps: a call
+/// re-publishes on each participant update and refresh, and only the last
+/// few can still be what the store shows while a newer one's echo is on
+/// its way.
+const PUBLISHED_MEMBERSHIPS_KEPT: usize = 16;
+
+/// What the withdrawal of a join dropped after it joined needs, once its
+/// joined state is out of the session.
+struct DroppedJoin {
+    delay_id: Option<String>,
+    membership_event_id: OwnedEventId,
+    /// See [`JoinedState::replaced_membership_event_id`].
+    replaced_membership_event_id: Option<OwnedEventId>,
 }
 
 #[derive(Debug, Default)]
 enum SessionState {
     #[default]
     Idle,
-    /// The network handshake is running and holds NO lock, so a hang-up, a
-    /// roster read or the membership observer can proceed meanwhile. A
-    /// `leave()` here takes the session back to `Idle`, and the finishing
-    /// join sees that and undoes its own membership instead of installing it.
-    Joining,
+    /// The network handshake of join attempt N is running and holds NO lock,
+    /// so a hang-up, a roster read or the membership observer can proceed
+    /// meanwhile. A `leave()` here takes the session back to `Idle`; the join
+    /// sees that before its membership PUT and before its ring, and stops
+    /// there, taking back what it published instead of installing it.
+    Joining(u64),
     Joined(Box<JoinedState>),
 }
 
 #[derive(Debug)]
 struct JoinedState {
+    /// The join attempt this state belongs to, so a task of that join that
+    /// answers late (the delayed leave's staging) can tell its call from a
+    /// later one of the same session.
+    attempt: u64,
     transport: LiveKitTransport,
     delay_id: Option<String>,
+    /// The event id of our membership as last published, so a dropped
+    /// join's withdrawal can tell ours from a newer one under our state key.
+    membership_event_id: OwnedEventId,
+    /// The live membership the room held under our state key when this
+    /// join published, which ours replaced (an earlier call's, not yet
+    /// expired). Until our echo syncs, the store still shows it: it is
+    /// older than ours, not a newer one to leave standing.
+    replaced_membership_event_id: Option<OwnedEventId>,
     /// Kept so a membership that a spuriously fired delayed leave wiped
     /// can be re-published with the same parameters.
     membership_expiry: Duration,
@@ -307,12 +482,6 @@ struct JoinedState {
     own_membership_seen: bool,
     /// When the join completed, for the fallback below.
     joined_at: std::time::Instant,
-    /// The state event our join published. A cancelled join withdraws the
-    /// membership only while THIS event is still what the room holds under
-    /// our state key: the FFI hands out one session per call, so a redial's
-    /// fresh session may already have published its own by the time a
-    /// slow first join comes back (audit 2026-09-05, SDK P2).
-    membership_event_id: OwnedEventId,
     /// What every re-publish of our membership carries; see
     /// [`ParticipantFields`].
     participant: ParticipantFields,
@@ -346,6 +515,163 @@ struct JoinedState {
     _drop_guards: Vec<EventHandlerDropGuard>,
 }
 
+/// What a join in flight has put on the wire, for whoever has to take it
+/// back.
+#[derive(Debug, Default)]
+struct JoinFootprint {
+    /// The membership PUT went out. It may have been applied even when it
+    /// failed or timed out on our side.
+    membership_sent: bool,
+    /// The membership's event id, once the PUT answered. An unfinished join
+    /// withdraws the membership only while THIS event is still what the
+    /// room holds under our state key: the FFI hands out one session per
+    /// call, so a redial's fresh session may already have published its own
+    /// by the time a slow first join comes back (audit 2026-09-05, SDK P2).
+    membership_event_id: Option<OwnedEventId>,
+    /// The live membership the room held under our state key before the
+    /// PUT went out; see [`JoinedState::replaced_membership_event_id`].
+    replaced_membership_event_id: Option<OwnedEventId>,
+}
+
+/// A join that hasn't been installed yet.
+///
+/// Unless disarmed, it takes back what the join put on the wire and returns
+/// the session from this join's `Joining` to `Idle`: after a failure, after
+/// a `leave()` while joining, and when the join's future is dropped (the
+/// apps cancel a join that way). The clean-up runs in a task of its own, so
+/// a caller that stops waiting cannot cut it short.
+#[derive(Debug)]
+struct UnfinishedJoin {
+    armed: Option<(MatrixRtcSession, u64)>,
+    footprint: JoinFootprint,
+    /// The runtime the join runs on, for a clean-up started from `Drop`,
+    /// which may run outside it.
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl UnfinishedJoin {
+    fn new(session: MatrixRtcSession, attempt: u64) -> Self {
+        Self {
+            armed: Some((session, attempt)),
+            footprint: JoinFootprint::default(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        }
+    }
+
+    /// The join was installed: nothing to clean up.
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+
+    /// Start the clean-up and wait for it up to `wait`; it carries on in the
+    /// background past that.
+    async fn clean_up(mut self, wait: Duration) {
+        let Some(task) = self.start_clean_up() else { return };
+        if timeout(task, wait).await.is_err() {
+            warn!(
+                "Still withdrawing an unfinished join's membership; carrying on in the background"
+            );
+        }
+    }
+
+    fn start_clean_up(&mut self) -> Option<JoinHandle<()>> {
+        let (session, attempt) = self.armed.take()?;
+        let footprint = std::mem::take(&mut self.footprint);
+        let runtime = self.runtime.clone().or_else(|| tokio::runtime::Handle::try_current().ok());
+        let Some(runtime) = runtime else {
+            warn!("No runtime to clean an unfinished join up on");
+            return None;
+        };
+        Some(runtime.spawn(async move { session.abandon_join(attempt, footprint).await }))
+    }
+}
+
+impl Drop for UnfinishedJoin {
+    fn drop(&mut self) {
+        let Some((session, attempt)) = &self.armed else { return };
+        info!("A join was dropped before it finished; cleaning it up");
+        // Back to `Idle` right here when the lock is free (it is never held
+        // across an await), so a join retried the moment this one was
+        // dropped joins instead of finding `Joining` until the clean-up task
+        // runs. The task resets it otherwise.
+        if let Ok(mut state) = session.inner.state.try_lock()
+            && matches!(*state, SessionState::Joining(current) if current == *attempt)
+        {
+            *state = SessionState::Idle;
+        }
+        // Detached: nobody is left to wait for it.
+        drop(self.start_clean_up());
+    }
+}
+
+/// Fail with [`Error::JoinTimedOut`] once the join's `deadline` has passed.
+fn check_deadline(deadline: std::time::Instant) -> Result<()> {
+    if std::time::Instant::now() >= deadline { Err(Error::JoinTimedOut) } else { Ok(()) }
+}
+
+/// Run one step of a join, cut off at the join's `deadline` with
+/// [`Error::JoinTimedOut`]. A step past the deadline doesn't start.
+async fn within<T>(
+    deadline: std::time::Instant,
+    step: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    check_deadline(deadline)?;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    timeout(step, remaining).await.map_err(|_| Error::JoinTimedOut)?
+}
+
+/// A join that is installed but hasn't answered yet. Unless disarmed, its
+/// drop leaves the call that join joined (and only that one).
+struct LeaveIfDropped {
+    armed: Option<(MatrixRtcSession, u64)>,
+    /// The runtime the join runs on, for a `Drop` that may run outside it.
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl LeaveIfDropped {
+    fn new(session: MatrixRtcSession, attempt: u64) -> Self {
+        Self {
+            armed: Some((session, attempt)),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+}
+
+impl Drop for LeaveIfDropped {
+    fn drop(&mut self) {
+        let Some((session, attempt)) = self.armed.take() else { return };
+        let Some(runtime) =
+            self.runtime.clone().or_else(|| tokio::runtime::Handle::try_current().ok())
+        else {
+            warn!("A joined call's join was dropped outside a runtime; it stays joined");
+            return;
+        };
+        info!("A join was dropped after joining; leaving the call");
+        // Out of `Joined` right here when the lock is free (it is never held
+        // across an await), as `UnfinishedJoin` does: a join retried the
+        // moment this one was dropped then joins, instead of finding this
+        // call joined, answering `Ok` as its duplicate, and being taken down
+        // by the leave spawned for the dropped one. Only this attempt's call
+        // is taken; a newer join's is never touched.
+        let Ok(mut state) = session.inner.state.try_lock() else {
+            // Busy: the call is taken out once the lock is free, by whichever
+            // comes first, the task below or a join retried meanwhile, which
+            // reads this and joins anew rather than answering `Ok`.
+            session.inner.dropped_join.store(attempt, std::sync::atomic::Ordering::SeqCst);
+            drop(runtime.spawn(async move { session.leave_dropped_join(attempt).await }));
+            return;
+        };
+        // Left, or joined anew, already: nothing of this join's to leave.
+        let Some(dropped) = session.take_dropped_join(&mut state, attempt) else { return };
+        drop(state);
+        drop(runtime.spawn(async move { session.withdraw_dropped_join(dropped).await }));
+    }
+}
+
 impl Drop for JoinedState {
     fn drop(&mut self) {
         for task in &self.tasks {
@@ -377,6 +703,11 @@ impl MatrixRtcSession {
                 reconcile: Mutex::new(()),
                 membership_update: Mutex::new(()),
                 looked_up_members: Default::default(),
+                join_attempts: AtomicU64::new(0),
+                join_bounds: JoinBounds::default(),
+                stale_membership: AtomicBool::new(false),
+                dropped_join: AtomicU64::new(NO_DROPPED_JOIN),
+                published_memberships: Default::default(),
                 user_id,
                 device_id,
                 state: Mutex::new(SessionState::Idle),
@@ -385,8 +716,13 @@ impl MatrixRtcSession {
         })
     }
 
-    /// The event id of the membership the room currently holds under our
-    /// state key, from the state store — `None` when nothing has synced.
+    /// The event id of the live membership the room currently holds under
+    /// our state key, from the state store — `None` when nothing has synced
+    /// or when what is there is a withdrawn (empty) one.
+    ///
+    /// A withdrawn one is left out because it is what an earlier call in
+    /// this room leaves behind: read as "somebody else's membership", it
+    /// would stop an unfinished join from withdrawing its own.
     async fn current_own_membership_event_id(&self) -> Option<OwnedEventId> {
         let state_key = membership_state_key(&self.inner.user_id, &self.inner.device_id);
         let event = self
@@ -396,7 +732,28 @@ impl MatrixRtcSession {
             .ok()
             .flatten()?;
         let RawAnySyncOrStrippedState::Sync(raw) = event else { return None };
+        let live = raw
+            .get_field::<serde_json::Map<String, serde_json::Value>>("content")
+            .ok()
+            .flatten()
+            .is_some_and(|content| !content.is_empty());
+        if !live {
+            return None;
+        }
         raw.get_field::<OwnedEventId>("event_id").ok().flatten()
+    }
+
+    /// Another handle on this session, keeping it alive; for a clean-up that
+    /// must outlive the caller's handle.
+    fn strong_clone(&self) -> MatrixRtcSession {
+        MatrixRtcSession { room: self.room.clone(), inner: self.inner.clone() }
+    }
+
+    /// Shorten the join's time bounds, for tests.
+    #[cfg(test)]
+    fn with_join_bounds(mut self, bounds: JoinBounds) -> Self {
+        Arc::get_mut(&mut self.inner).expect("a fresh session has one handle").join_bounds = bounds;
+        self
     }
 
     /// Subscribe to session updates.
@@ -413,7 +770,7 @@ impl MatrixRtcSession {
     pub async fn own_encryption_key(&self) -> Option<RtcEncryptionKey> {
         match &*self.inner.state.lock().await {
             SessionState::Joined(joined) => joined.own_key.clone(),
-            SessionState::Idle | SessionState::Joining => None,
+            SessionState::Idle | SessionState::Joining(_) => None,
         }
     }
 
@@ -434,7 +791,7 @@ impl MatrixRtcSession {
     pub async fn rtc_notification_event_id(&self) -> Option<OwnedEventId> {
         match &*self.inner.state.lock().await {
             SessionState::Joined(joined) => joined.rtc_notification_event_id.clone(),
-            SessionState::Idle | SessionState::Joining => None,
+            SessionState::Idle | SessionState::Joining(_) => None,
         }
     }
 
@@ -469,100 +826,219 @@ impl MatrixRtcSession {
     ///
     /// Joining twice is a no-op, so a duplicate call from a retrying caller
     /// cannot publish a second membership or a second key.
+    ///
+    /// The join is bounded in time: a ring's member read by
+    /// [`MEMBER_READ_TIMEOUT`], everything up to the start of the ring (or,
+    /// without one, the published membership) by [`JOIN_TIMEOUT`], and the
+    /// steps after it by their own bounds; see [`JOIN_TIMEOUT`] for the
+    /// totals. Nothing is
+    /// published or rung once it has failed, once a [`Self::leave`] ran while
+    /// it joined, or once its future was dropped; what it may already have
+    /// published is withdrawn.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::MembersUnavailable`]: a ring could not read the room's
+    ///   members; nothing was sent.
+    /// - [`Error::JoinTimedOut`]: the join didn't start its ring in time; it
+    ///   rang nobody, and a membership it may have published is withdrawn.
+    /// - [`Error::RingUnconfirmed`]: the ring request didn't answer within
+    ///   [`RING_SEND_TIMEOUT`]; it may have rung, and the membership is
+    ///   withdrawn.
+    /// - Any other error of a step that failed outright, with the same
+    ///   withdrawal.
+    ///
+    /// A `leave()` while joining makes the join return `Ok(())` without
+    /// joining.
+    ///
+    /// A join whose future was dropped after it joined, while the session
+    /// was busy, may leave its call for the next join to take out: that
+    /// call's one [`MatrixRtcUpdate::Ended`] then arrives while the next
+    /// `join()` runs, before any update of the new call. It is the dropped
+    /// call's, so a caller must not end the new call on an `Ended` it gets
+    /// during or right after its `join()`.
     #[instrument(skip_all, fields(room_id = %self.room.room_id()))]
     pub async fn join(&self, configuration: JoinConfiguration) -> Result<()> {
-        {
+        let (attempt, dropped) = {
             let mut state = self.inner.state.lock().await;
+            // A join dropped after it joined, while the lock was busy, left
+            // its call joined for a task to leave: that call is not the one
+            // this join asks for, so it is taken out here and this one joins.
+            let waiting = self.inner.dropped_join.load(std::sync::atomic::Ordering::SeqCst);
+            let dropped = if waiting == NO_DROPPED_JOIN {
+                None
+            } else {
+                self.take_dropped_join(&mut state, waiting)
+            };
             match *state {
                 SessionState::Joined(_) => {
                     debug!("Already joined, ignoring the duplicate join request");
                     return Ok(());
                 }
-                SessionState::Joining => {
+                SessionState::Joining(_) => {
                     debug!("A join is already in progress, ignoring the duplicate request");
                     return Ok(());
                 }
-                SessionState::Idle => *state = SessionState::Joining,
+                SessionState::Idle => {
+                    let attempt =
+                        self.inner.join_attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    *state = SessionState::Joining(attempt);
+                    (attempt, dropped)
+                }
             }
+        };
+        if let Some(dropped) = dropped {
+            // Runs after this join is `Joining`: it cancels the dropped
+            // join's delayed leave and leaves the membership to this join.
+            let session = self.strong_clone();
+            drop(spawn(async move { session.withdraw_dropped_join(dropped).await }));
         }
 
-        // Everything below runs UNLOCKED: discovery, the membership PUT, the
-        // notification and the delayed-leave staging are four network
-        // round-trips, and holding the session lock across them made every
-        // other entry point — `leave()` above all — wait them out. A user
+        // Armed until the join is installed: the apps cancel a join by
+        // dropping this future, and a drop mid-handshake used to leave the
+        // session in `Joining` for good, every later join a silent no-op,
+        // and a membership already published standing for its whole expiry.
+        let mut unfinished = UnfinishedJoin::new(self.strong_clone(), attempt);
+
+        // Everything below runs UNLOCKED: discovery, the member read, the
+        // membership PUT and the notification are four network round-trips, and
+        // holding the session lock across them made every other entry
+        // point — `leave()` above all — wait them out. A user
         // hanging up during a slow handshake had to wait for the handshake.
-        let joined = match self.perform_join(&configuration).await {
-            Ok(joined) => joined,
-            Err(error) => {
-                let mut state = self.inner.state.lock().await;
-                if matches!(*state, SessionState::Joining) {
-                    *state = SessionState::Idle;
+        let joined =
+            match self.perform_join(&configuration, attempt, &mut unfinished.footprint).await {
+                Ok(Some(joined)) => joined,
+                Ok(None) => {
+                    unfinished.clean_up(self.inner.join_bounds.withdraw_wait).await;
+                    return Ok(());
                 }
-                return Err(error);
+                Err(error) => {
+                    warn!("The join failed: {error}");
+                    unfinished.clean_up(self.inner.join_bounds.withdraw_wait).await;
+                    return Err(error);
+                }
+            };
+
+        {
+            let mut state = self.inner.state.lock().await;
+            if !matches!(*state, SessionState::Joining(current) if current == attempt) {
+                // `leave()` ran while we were joining. Its own teardown could
+                // not reach a membership that did not exist yet, so undo ours.
+                drop(state);
+                warn!("The session was left while joining; withdrawing the membership");
+                // Dropping the joined state stops its tasks first: the
+                // heartbeat must not restart the delayed leave the clean-up
+                // cancels.
+                drop(joined);
+                unfinished.clean_up(self.inner.join_bounds.withdraw_wait).await;
+                return Ok(());
+            }
+            let mut joined = joined;
+            // The first key round, in a task of its own: by now the ring is
+            // out, so the join neither fails on it (the error is logged; a
+            // round that fails leaves the peers it missed owed, for the
+            // owed-key retry) nor waits for it past `FIRST_ROUND_WAIT`. It
+            // is one of the call's tasks, so a `leave()` stops it: a key
+            // sent after the hang-up would be for a call we're no longer in.
+            let (first_round_done, first_round) = oneshot::channel();
+            let session = self.weak_clone();
+            joined.tasks.push(spawn(async move {
+                let Some(session) = session.upgrade() else { return };
+                session.first_key_round().await;
+                let _ = first_round_done.send(());
+            }));
+            *state = SessionState::Joined(Box::new(joined));
+            unfinished.disarm();
+            // Joined, but the caller hasn't had the answer yet: a join
+            // dropped during the waits below leaves the call it joined,
+            // rather than standing joined until the app's own `leave()`.
+            let mut answering = LeaveIfDropped::new(self.strong_clone(), attempt);
+            // Our membership is the one under our state key now, and our
+            // `leave()` withdraws it, a stale one included.
+            self.inner.stale_membership.store(false, std::sync::atomic::Ordering::Relaxed);
+            drop(state);
+
+            info!("Joined the MatrixRTC session");
+
+            // The delayed leave, staged in a task of its own and NOT one of
+            // the call's tasks: one that lands after a `leave()` must still
+            // be cancelled, or it fires 10 s later against whatever
+            // membership holds our state key by then.
+            let session = self.strong_clone();
+            let staging = spawn(async move { session.stage_delayed_leave(attempt).await });
+            let bounds = self.inner.join_bounds;
+            if timeout(staging, bounds.staging).await.is_err() {
+                info!("The delayed leave is still being staged; carrying on in the background");
+            }
+            if timeout(first_round, bounds.first_round).await.is_err() {
+                info!("The first media key round is still running; carrying on in the background");
+            }
+            answering.disarm();
+        }
+
+        Ok(())
+    }
+
+    /// Stage the delayed leave of join `attempt`'s membership (MSC4140), sent
+    /// once: a retry after an answer that got lost on the way would stage a
+    /// second leave whose id we never learn. When it lands it goes to the
+    /// joined state, and the heartbeat starts, whenever that is; if the call
+    /// was left or joined anew meanwhile, or a re-publish staged its own
+    /// leave, this one is cancelled instead.
+    ///
+    /// Best effort: a homeserver without MSC4140 support means the
+    /// membership relies on its expiry and the self-heal instead.
+    async fn stage_delayed_leave(&self, attempt: u64) {
+        let config = RequestConfig::new().timeout(BACKGROUND_REQUEST_TIMEOUT).disable_retry();
+        let staged_at = std::time::Instant::now();
+        let delay_id = match self.schedule_delayed_leave_with(Some(config)).await {
+            Ok(delay_id) => delay_id,
+            Err(error) => {
+                warn!("Could not schedule the delayed leave event: {error}");
+                return;
             }
         };
 
         {
             let mut state = self.inner.state.lock().await;
-            if !matches!(*state, SessionState::Joining) {
-                // `leave()` ran while we were joining. Its own teardown could
-                // not reach a membership that did not exist yet, so undo ours.
-                drop(state);
-                warn!("The session was left while joining; withdrawing the membership");
-                // The delayed leave staged for THIS membership would fire
-                // ~10 s from now against whatever membership is current by
-                // then — a redial's, typically (SDK F2). Retire it first.
-                let stale_delay_id = joined.delay_id.clone();
-                let our_event_id = joined.membership_event_id.clone();
-                drop(joined);
-                if let Some(delay_id) = stale_delay_id
-                    && let Err(error) =
-                        self.update_delayed_event(delay_id, UpdateAction::Cancel).await
-                {
-                    warn!("Could not cancel the delayed leave of a cancelled join: {error}");
-                }
-                // Only OUR membership is ours to withdraw. A redial through
-                // a fresh session handle may have published its own under
-                // the same state key while this join was in flight; wiping
-                // it would end the redial for every peer and the agent.
-                // With no echo in the store yet there is nothing to compare
-                // against and the withdrawal proceeds as before — the
-                // residual is a redial whose PUT beat this join's return AND
-                // whose echo has not synced, which the redial's own
-                // self-heal then repairs.
-                match self.current_own_membership_event_id().await {
-                    Some(current) if current != our_event_id => {
-                        info!(
-                            "A newer membership ({current}) replaced the cancelled join's ({our_event_id}); leaving it standing"
-                        );
-                    }
-                    _ => {
-                        if let Err(error) = self.publish_leave().await {
-                            warn!(
-                                "Could not withdraw the membership after a cancelled join: {error}"
-                            );
-                        }
-                    }
-                }
-                return Ok(());
+            if let SessionState::Joined(joined) = &mut *state
+                && joined.attempt == attempt
+                && joined.delay_id.is_none()
+            {
+                joined.tasks.push(self.spawn_delayed_leave_heartbeat(delay_id.clone(), staged_at));
+                joined.delay_id = Some(delay_id);
+                return;
             }
-            *state = SessionState::Joined(Box::new(joined));
         }
 
-        info!("Joined the MatrixRTC session");
-
-        // Call members the store cannot place in the room are looked up
-        // first, so the first participant list and the first key include
-        // them; the membership observer retries the ones that fail.
-        let reading = self.read_call().await?;
-        if !reading.unknown_senders.is_empty() {
-            self.look_up_members(&reading.unknown_senders).await;
+        info!("The delayed leave was staged after its call ended or moved on; cancelling it");
+        if let Err(error) = self
+            .update_delayed_event_with(
+                delay_id,
+                UpdateAction::Cancel,
+                Some(withdrawal_request_config()),
+            )
+            .await
+        {
+            warn!("Could not cancel a delayed leave staged too late: {error}");
         }
+    }
 
-        // Distribute the first key to everybody already in the call.
-        self.synchronise_memberships().await?;
-
-        Ok(())
+    /// The first participant list and key distribution of a join. Call
+    /// members the store cannot place in the room are looked up first, so
+    /// the first list and the first key include them; the membership
+    /// observer retries the ones that fail.
+    async fn first_key_round(&self) {
+        match self.read_call().await {
+            Ok(reading) if !reading.unknown_senders.is_empty() => {
+                self.look_up_members(&reading.unknown_senders).await;
+            }
+            Ok(_) => {}
+            Err(error) => warn!("Could not read the call after joining: {error}"),
+        }
+        if let Err(error) = self.synchronise_memberships().await {
+            warn!("The first media key round failed; the owed-key retry tries again: {error}");
+        }
     }
 
     /// Update the media intent advertised by our live membership.
@@ -615,7 +1091,8 @@ impl MatrixRtcSession {
             return Ok(());
         }
 
-        self.publish_membership(&transport, expiry, Some(created_ts), &updated).await?;
+        let membership_event_id =
+            self.publish_membership(&transport, expiry, Some(created_ts), &updated).await?;
 
         let mut state = self.inner.state.lock().await;
         let SessionState::Joined(joined) = &mut *state else {
@@ -628,15 +1105,27 @@ impl MatrixRtcSession {
         // Every writer of this field holds `membership_update`, so nothing
         // changed it while the PUT was out.
         joined.participant = updated;
+        joined.membership_event_id = membership_event_id;
 
         Ok(())
     }
 
     /// The unlocked half of [`Self::join`]: everything that talks to the
     /// network, plus the background tasks the joined state owns.
-    async fn perform_join(&self, configuration: &JoinConfiguration) -> Result<JoinedState> {
+    ///
+    /// `None` when the session was left while joining. What it put on the
+    /// wire is recorded in `footprint` as it goes, for the caller to take
+    /// back when it fails, was left or is dropped.
+    async fn perform_join(
+        &self,
+        configuration: &JoinConfiguration,
+        attempt: u64,
+        footprint: &mut JoinFootprint,
+    ) -> Result<Option<JoinedState>> {
+        let bounds = self.inner.join_bounds;
+        let deadline = std::time::Instant::now() + bounds.join;
         let client = self.room.client();
-        let transport = LiveKitTransport::discover(&client).await?;
+        let transport = within(deadline, LiveKitTransport::discover(&client)).await?;
         let membership_created_ts = MilliSecondsSinceUnixEpoch::now();
         let participant = ParticipantFields {
             call_intent: configuration.call_intent,
@@ -657,72 +1146,120 @@ impl MatrixRtcSession {
             drop_guards.push(guard);
         }
 
-        let membership_event_id = match self
-            .publish_membership(&transport, configuration.membership_expiry, None, &participant)
-            .await
-        {
-            Ok(event_id) => event_id,
-            Err(error) => {
-                // A PUT that failed on OUR side may still have been applied
-                // on the server (a client-side timeout is the common case),
-                // and with no delayed leave staged yet that membership would
-                // stand for its full 4 h expiry (pre-merge review 2026-09-08,
-                // SDK P2). Withdraw best-effort: a membership that never
-                // landed answers with a harmless empty write.
-                warn!("The membership PUT failed; withdrawing in case it was applied");
-                if let Err(leave_error) = self.publish_leave().await {
-                    debug!("Could not withdraw the possibly-applied membership: {leave_error}");
-                }
-                return Err(error);
-            }
+        // Whom the notification is for, resolved BEFORE the membership goes
+        // on the wire: a ring may have to fetch the member list, and while
+        // that is slow or failing a published membership would show peers,
+        // the voice agent among them, a live call that rings nobody. If it
+        // fails or runs past its bound the join fails here, with nothing to
+        // withdraw.
+        let notification = match configuration.notification_type {
+            Some(notification_type) => Some((
+                notification_type,
+                self.notification_mentions_within(notification_type, deadline, bounds.member_read)
+                    .await?,
+            )),
+            None => None,
         };
 
-        // From here on the membership is on the wire. A step that fails
-        // below must take it back (SDK F1): `join()` returns `Err` and flips
-        // to `Idle`, after which `leave()` has nothing to leave — so without
-        // this the room showed a live call for the whole membership expiry
-        // (4 h) and the agent joined a call with no human in it.
-        let rtc_notification_event_id = match configuration.notification_type {
-            Some(notification_type) => {
-                match self
-                    .send_notification(
-                        membership_event_id.clone(),
-                        notification_type,
-                        configuration.call_intent,
-                    )
-                    .await
-                {
-                    Ok(event_id) => Some(event_id),
-                    Err(error) => {
-                        warn!("The call notification failed; withdrawing the membership");
-                        if let Err(leave_error) = self.publish_leave().await {
-                            warn!("Could not withdraw the membership either: {leave_error}");
-                        }
-                        return Err(error);
+        // A hang-up during the member read stops the join before anything
+        // is on the wire.
+        if !self.is_still_joining(attempt).await {
+            info!("The session was left while joining; publishing nothing");
+            return Ok(None);
+        }
+
+        // From here on the membership may be on the wire, and a step that
+        // fails below leaves it to the caller to take back (SDK F1): `join()`
+        // returns `Err` and flips to `Idle`, after which `leave()` has nothing
+        // to leave, so without that the room showed a live call for the whole
+        // membership expiry (4 h) and the agent joined a call with no human
+        // in it. A PUT that failed or timed out on OUR side may still have
+        // been applied on the server, with no delayed leave staged yet
+        // (pre-merge review 2026-09-08, SDK P2); the withdrawal of a
+        // membership that never landed is a harmless empty write.
+        check_deadline(deadline)?;
+        // What the room holds under our state key before ours replaces it:
+        // a withdrawal that finds it still there, our echo not synced yet,
+        // is not looking at a newer membership.
+        footprint.replaced_membership_event_id = self.current_own_membership_event_id().await;
+        footprint.membership_sent = true;
+        let membership_event_id = within(
+            deadline,
+            self.publish_membership(
+                &transport,
+                configuration.membership_expiry,
+                None,
+                &participant,
+            ),
+        )
+        .await?;
+        footprint.membership_event_id = Some(membership_event_id.clone());
+        // Ours replaced whatever an earlier, left join of this session left
+        // under the same state key.
+        self.inner.stale_membership.store(false, std::sync::atomic::Ordering::Relaxed);
+
+        let rtc_notification_event_id = match notification {
+            Some((notification_type, mentions)) => {
+                // The ring is the one step that can't be taken back: a
+                // membership is withdrawn by a later write, a phone that rang
+                // has rung. So it STARTS only while the join is still wanted:
+                // within its deadline, and with no `leave()` since it
+                // started. Otherwise nobody is rung, the join answers
+                // `JoinTimedOut` (or `Ok` after a leave) and the caller
+                // withdraws the membership. That is why `JoinTimedOut`
+                // always means "nobody was rung".
+                //
+                // Once out, the request is not cut at the deadline: it runs
+                // under its own `ring_send` bound, and a ring that answers
+                // joins. One that fails or doesn't answer in time may have
+                // rung; the join fails and the caller withdraws the
+                // membership it rang for, so the others see a ring for a
+                // call that has just ended.
+                //
+                // The residual window: a `leave()` or a dropped join while
+                // the request is out can't unsend it either; a leave is seen
+                // at the install below and the membership withdrawn.
+                // Holding the session lock across the send would close the
+                // window for `leave()` only, and would make a hang-up wait
+                // for the send.
+                if !self.is_still_joining(attempt).await {
+                    info!("The session was left while joining; ringing nobody");
+                    return Ok(None);
+                }
+                check_deadline(deadline)?;
+                let ring = self.send_notification(
+                    membership_event_id.clone(),
+                    notification_type,
+                    mentions,
+                    configuration.call_intent,
+                );
+                match timeout(ring, bounds.ring_send).await {
+                    Ok(result) => Some(result?),
+                    Err(_) => {
+                        warn!(
+                            "The ring didn't answer within {:?}; it may have rung",
+                            bounds.ring_send
+                        );
+                        return Err(Error::RingUnconfirmed);
                     }
                 }
             }
             None => None,
         };
 
-        // Best effort: a homeserver without MSC4140 support simply means we
-        // rely on the membership expiry instead of a server-side leave.
-        let delay_id = match self.schedule_delayed_leave().await {
-            Ok(delay_id) => Some(delay_id),
-            Err(error) => {
-                warn!("Could not schedule the delayed leave event: {error}");
-                None
-            }
-        };
-
+        // The delayed leave is staged once the join is installed, by
+        // `stage_delayed_leave`, which records its id and starts the
+        // heartbeat whenever it lands.
         let mut joined = JoinedState {
+            attempt,
             transport,
-            delay_id: delay_id.clone(),
+            delay_id: None,
+            membership_event_id: membership_event_id.clone(),
+            replaced_membership_event_id: footprint.replaced_membership_event_id.clone(),
             membership_expiry: configuration.membership_expiry,
             membership_created_ts,
             own_membership_seen: false,
             joined_at: std::time::Instant::now(),
-            membership_event_id: membership_event_id.clone(),
             participant,
             rtc_notification_event_id,
             own_key: None,
@@ -743,17 +1280,116 @@ impl MatrixRtcSession {
         }
 
         joined.tasks.push(self.spawn_membership_observer());
-
-        if let Some(delay_id) = delay_id {
-            joined.tasks.push(self.spawn_delayed_leave_heartbeat(delay_id));
-        }
-
         joined.tasks.push(self.spawn_membership_refresh(configuration.membership_expiry));
         if configuration.encrypt_media {
             joined.tasks.push(self.spawn_owed_key_retry());
         }
 
-        Ok(joined)
+        Ok(Some(joined))
+    }
+
+    /// Whether join attempt `attempt` is still the session's join in
+    /// progress: no `leave()` has run since it started.
+    async fn is_still_joining(&self, attempt: u64) -> bool {
+        matches!(*self.inner.state.lock().await, SessionState::Joining(current) if current == attempt)
+    }
+
+    /// [`Self::notification_mentions`], bounded: by the member read's own
+    /// bound, past which the ring fails as [`Error::MembersUnavailable`],
+    /// and by the join's `deadline` ([`Error::JoinTimedOut`]). A member list
+    /// that can't be read at all is [`Error::MembersUnavailable`] too.
+    async fn notification_mentions_within(
+        &self,
+        notification_type: RtcNotificationType,
+        deadline: std::time::Instant,
+        member_read: Duration,
+    ) -> Result<Mentions> {
+        check_deadline(deadline)?;
+        let read_deadline = deadline.min(std::time::Instant::now() + member_read);
+        let remaining = read_deadline.saturating_duration_since(std::time::Instant::now());
+        match timeout(self.notification_mentions(notification_type), remaining).await {
+            Ok(Ok(mentions)) => Ok(mentions),
+            Ok(Err(error)) => {
+                warn!("Could not read the room's members to ring them: {error}");
+                Err(Error::MembersUnavailable)
+            }
+            Err(_) if read_deadline < deadline => {
+                warn!("Reading the room's members to ring them took over {member_read:?}");
+                Err(Error::MembersUnavailable)
+            }
+            Err(_) => Err(Error::JoinTimedOut),
+        }
+    }
+
+    /// Take back what an unfinished join put on the wire, and return the
+    /// session from that join's `Joining` to `Idle`. Runs in a task of its
+    /// own; see [`UnfinishedJoin`].
+    async fn abandon_join(&self, attempt: u64, footprint: JoinFootprint) {
+        {
+            let mut state = self.inner.state.lock().await;
+            match &*state {
+                SessionState::Joining(current) if *current == attempt => {
+                    *state = SessionState::Idle;
+                }
+                SessionState::Idle => {}
+                // A `leave()` and a new join of this session ran meanwhile.
+                // That join publishes under the same state key, so a
+                // withdrawal now could wipe ITS membership; its own PUT
+                // replaces ours.
+                SessionState::Joining(_) | SessionState::Joined(_) => {
+                    if footprint.membership_sent {
+                        info!(
+                            "A newer join of this session took over; leaving the membership to it"
+                        );
+                        // If that join ends without publishing, it withdraws
+                        // this one.
+                        self.inner
+                            .stale_membership
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return;
+                }
+            }
+        }
+
+        let stale = self.inner.stale_membership.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if !footprint.membership_sent {
+            if stale {
+                info!("Withdrawing the membership an earlier, left join of this session left");
+                if let Err(error) = self.publish_leave_with(Some(withdrawal_request_config())).await
+                {
+                    warn!("Could not withdraw an earlier join's membership: {error}");
+                }
+            }
+            return;
+        }
+
+        // Only OUR membership is ours to withdraw. A redial through a fresh
+        // session handle may have published its own under the same state key
+        // while this join was in flight; wiping it would end the redial for
+        // every peer and the agent. With no live membership in the store, or
+        // ours not known because the PUT never answered, the withdrawal
+        // proceeds — the residual is a redial whose PUT beat this one AND
+        // whose echo has not synced, which the redial's own self-heal then
+        // repairs. The membership ours replaced, still in the store because
+        // our echo hasn't synced, is older, not newer: ours is withdrawn. So
+        // is any this session published before (a dropped join's, which
+        // left it to this one), whose echo synced before ours.
+        if let Some(ours) = &footprint.membership_event_id
+            && let Some(current) = self.current_own_membership_event_id().await
+            && current != *ours
+            && Some(&current) != footprint.replaced_membership_event_id.as_ref()
+            && !self.published_by_this_session(&current)
+        {
+            info!(
+                "A newer membership ({current}) replaced the unfinished join's ({ours}); leaving it standing"
+            );
+            return;
+        }
+
+        if let Err(error) = self.publish_leave_with(Some(withdrawal_request_config())).await {
+            warn!("Could not withdraw the membership of an unfinished join: {error}");
+        }
     }
 
     /// Leave the session.
@@ -773,6 +1409,118 @@ impl MatrixRtcSession {
         // Dropping the joined state aborts every background task.
         drop(joined);
 
+        self.withdraw_left(delay_id).await?;
+
+        let _ = self.inner.updates.send(MatrixRtcUpdate::Ended { reason: LeaveReason::UserHungUp });
+
+        info!("Left the MatrixRTC session");
+
+        Ok(())
+    }
+
+    /// Take the call of join `attempt`, dropped after it joined, out of
+    /// `state` when it is still joined: its tasks stop, the app hears that it
+    /// ended (before any update of a join retried after it), and what its
+    /// withdrawal needs is returned. Another attempt's call is never touched.
+    fn take_dropped_join(&self, state: &mut SessionState, attempt: u64) -> Option<DroppedJoin> {
+        // The mark goes either way: taken here, or by a `leave()` before.
+        let _ = self.inner.dropped_join.compare_exchange(
+            attempt,
+            NO_DROPPED_JOIN,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if !matches!(&*state, SessionState::Joined(joined) if joined.attempt == attempt) {
+            return None;
+        }
+        let SessionState::Joined(joined) = std::mem::take(state) else { return None };
+        let dropped = DroppedJoin {
+            delay_id: joined.delay_id.clone(),
+            membership_event_id: joined.membership_event_id.clone(),
+            replaced_membership_event_id: joined.replaced_membership_event_id.clone(),
+        };
+        // Dropping the joined state aborts every background task.
+        drop(joined);
+        let _ = self.inner.updates.send(MatrixRtcUpdate::Ended { reason: LeaveReason::UserHungUp });
+        Some(dropped)
+    }
+
+    /// The leave of join `attempt`, dropped after it joined while the lock
+    /// was busy: its call, unless a join retried meanwhile took it out.
+    async fn leave_dropped_join(&self, attempt: u64) {
+        let dropped = self.take_dropped_join(&mut *self.inner.state.lock().await, attempt);
+        if let Some(dropped) = dropped {
+            self.withdraw_dropped_join(dropped).await;
+        }
+    }
+
+    /// Withdraw the membership of a join [`LeaveIfDropped`] already took out
+    /// of the state. A join retried meanwhile publishes under the same state
+    /// key, so with one under way this leaves the membership to it, as
+    /// [`Self::abandon_join`] does, and only cancels the dropped join's
+    /// delayed leave, which would otherwise fire on the retry's membership.
+    ///
+    /// With none under way, the room may still hold a newer membership under
+    /// our state key (a retry's that landed first, or a redial's through
+    /// another handle): as [`Self::abandon_join`] does, only our own is
+    /// withdrawn. The membership ours replaced, still in the store because
+    /// our echo hasn't synced, is older and doesn't count, nor does any this
+    /// session published before. The residual is a newer membership of
+    /// another handle whose echo hasn't synced yet.
+    async fn withdraw_dropped_join(&self, dropped: DroppedJoin) {
+        let DroppedJoin {
+            delay_id,
+            membership_event_id: ours,
+            replaced_membership_event_id: replaced,
+        } = dropped;
+        let newer_join = match &*self.inner.state.lock().await {
+            SessionState::Idle => false,
+            SessionState::Joining(_) => {
+                // If that join ends without publishing, it withdraws ours.
+                self.inner.stale_membership.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            // Its membership PUT has already replaced ours.
+            SessionState::Joined(_) => true,
+        };
+        let newer = if newer_join {
+            info!("A newer join of this session took over; leaving the membership to it");
+            true
+        } else if let Some(current) = self.current_own_membership_event_id().await
+            && current != ours
+            && Some(&current) != replaced.as_ref()
+            && !self.published_by_this_session(&current)
+        {
+            info!(
+                "A newer membership ({current}) replaced the dropped join's ({ours}); leaving it standing"
+            );
+            true
+        } else {
+            false
+        };
+        if newer {
+            if let Some(delay_id) = delay_id
+                && let Err(error) = self
+                    .update_delayed_event_with(
+                        delay_id,
+                        UpdateAction::Cancel,
+                        Some(withdrawal_request_config()),
+                    )
+                    .await
+            {
+                warn!("Could not cancel a dropped join's delayed leave: {error}");
+            }
+            return;
+        }
+        match self.withdraw_left(delay_id).await {
+            Ok(()) => info!("Left the MatrixRTC session of a dropped join"),
+            Err(error) => warn!("Could not leave the call of a dropped join: {error}"),
+        }
+    }
+
+    /// Withdraw the membership of a call already taken out of the state:
+    /// fire its delayed leave `delay_id`, or send the leave directly.
+    async fn withdraw_left(&self, delay_id: Option<String>) -> Result<()> {
         // Firing the pre-staged leave is the most reliable path when we have
         // one: the server publishes it even if our own send fails afterwards.
         //
@@ -799,11 +1547,6 @@ impl MatrixRtcSession {
                 self.publish_leave().await?;
             }
         }
-
-        let _ = self.inner.updates.send(MatrixRtcUpdate::Ended { reason: LeaveReason::UserHungUp });
-
-        info!("Left the MatrixRTC session");
-
         Ok(())
     }
 
@@ -815,7 +1558,7 @@ impl MatrixRtcSession {
             match &*state {
                 SessionState::Joined(joined) => joined.transport.clone(),
                 // A join still in flight has no credentials to hand out yet.
-                SessionState::Idle | SessionState::Joining => return Err(Error::NotJoined),
+                SessionState::Idle | SessionState::Joining(_) => return Err(Error::NotJoined),
             }
         };
 
@@ -861,13 +1604,33 @@ impl MatrixRtcSession {
             .await
             .map_err(Error::from_sdk)?;
 
+        {
+            let mut published =
+                self.inner.published_memberships.lock().unwrap_or_else(|e| e.into_inner());
+            if published.len() == PUBLISHED_MEMBERSHIPS_KEPT {
+                published.pop_front();
+            }
+            published.push_back(response.event_id.clone());
+        }
         Ok(response.event_id)
+    }
+
+    /// Whether this session published `event_id` itself; see
+    /// [`SessionInner::published_memberships`].
+    fn published_by_this_session(&self, event_id: &EventId) -> bool {
+        self.inner
+            .published_memberships
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|published| published == event_id)
     }
 
     async fn send_notification(
         &self,
         membership_event_id: OwnedEventId,
         notification_type: RtcNotificationType,
+        mentions: Mentions,
         call_intent: Option<RtcCallIntent>,
     ) -> Result<OwnedEventId> {
         let mut content = RtcNotificationEventContent::new(
@@ -875,7 +1638,7 @@ impl MatrixRtcSession {
             NOTIFICATION_LIFETIME,
             notification_type.into(),
         );
-        content.mentions = Some(Mentions::with_room_mention());
+        content.mentions = Some(mentions);
         content.relates_to = Some(Reference::new(membership_event_id));
         content.call_intent = call_intent.map(Into::into);
 
@@ -884,18 +1647,81 @@ impl MatrixRtcSession {
         Ok(result.response.event_id)
     }
 
+    /// Whom a call notification is for.
+    ///
+    /// A notification without ringing mentions the room. A ring names every
+    /// joined member of the room but us and the room's service members
+    /// (`io.element.functional_members`, see [`Room::human_member_ids`]).
+    ///
+    /// A ring names them because a room mention rang nobody when a plain
+    /// member called. A ring in an encrypted room reaches the server as
+    /// `m.room.encrypted`, which can't read its `m.mentions` and pushes it as
+    /// an encrypted event; the receiving client decrypts it and evaluates its
+    /// push rules on the real event. There, a room mention matches only
+    /// `.m.rule.is_room_mention`, and
+    /// `.org.matrix.msc4075.rule.rtc.invite_for_room` where the account's
+    /// ruleset carries it; both need the sender to hold the room's
+    /// notification power level, 50 by default. A named member matches
+    /// `.m.rule.is_user_mention`, which doesn't look at the sender's power
+    /// level.
+    ///
+    /// A ring that would name more than [`MAX_RING_MENTIONS`] people mentions
+    /// the room instead, like a notification without ringing; see there.
+    ///
+    /// The member list is fetched if it isn't complete yet; sending in an
+    /// encrypted room needs it anyway.
+    async fn notification_mentions(
+        &self,
+        notification_type: RtcNotificationType,
+    ) -> Result<Mentions> {
+        match notification_type {
+            RtcNotificationType::Ring => {}
+            RtcNotificationType::Notification => return Ok(Mentions::with_room_mention()),
+        }
+
+        let mut user_ids =
+            self.room.human_member_ids(RoomMemberships::JOIN).await.map_err(Error::from_sdk)?;
+        user_ids.retain(|user_id| *user_id != self.inner.user_id);
+
+        if user_ids.len() > MAX_RING_MENTIONS {
+            warn!(
+                "A ring for {} members names too many people, mentioning the room",
+                user_ids.len()
+            );
+            return Ok(Mentions::with_room_mention());
+        }
+
+        Ok(Mentions::with_user_ids(user_ids))
+    }
+
     async fn publish_leave(&self) -> Result<()> {
+        self.publish_leave_with(None).await
+    }
+
+    /// [`Self::publish_leave`] with its own request config, or the client's.
+    async fn publish_leave_with(&self, config: Option<RequestConfig>) -> Result<()> {
         let state_key = membership_state_key(&self.inner.user_id, &self.inner.device_id);
 
-        self.room
-            .send_state_event_raw(CALL_MEMBER_EVENT_TYPE, &state_key, serde_json::json!({}))
-            .await
-            .map_err(Error::from_sdk)?;
+        let mut send = self.room.send_state_event_raw(
+            CALL_MEMBER_EVENT_TYPE,
+            &state_key,
+            serde_json::json!({}),
+        );
+        if let Some(config) = config {
+            send = send.with_request_config(config);
+        }
+        send.await.map_err(Error::from_sdk)?;
 
         Ok(())
     }
 
     async fn schedule_delayed_leave(&self) -> Result<String> {
+        self.schedule_delayed_leave_with(None).await
+    }
+
+    /// [`Self::schedule_delayed_leave`] with its own request config, or the
+    /// client's.
+    async fn schedule_delayed_leave_with(&self, config: Option<RequestConfig>) -> Result<String> {
         let state_key = membership_state_key(&self.inner.user_id, &self.inner.device_id);
         let body = Raw::new(&serde_json::json!({})).map_err(Error::Serialization)?;
 
@@ -907,14 +1733,36 @@ impl MatrixRtcSession {
             body.cast_unchecked(),
         );
 
-        let response = self.room.client().send(request).await.map_err(Error::from_http)?;
+        let response = self
+            .room
+            .client()
+            .send(request)
+            .with_request_config(config)
+            .await
+            .map_err(Error::from_http)?;
 
         Ok(response.delay_id)
     }
 
     async fn update_delayed_event(&self, delay_id: String, action: UpdateAction) -> Result<()> {
+        self.update_delayed_event_with(delay_id, action, None).await
+    }
+
+    /// [`Self::update_delayed_event`] with its own request config, or the
+    /// client's.
+    async fn update_delayed_event_with(
+        &self,
+        delay_id: String,
+        action: UpdateAction,
+        config: Option<RequestConfig>,
+    ) -> Result<()> {
         let request = update_delayed_event::msc4140_v1::Request::new(delay_id, action);
-        self.room.client().send(request).await.map_err(Error::from_http)?;
+        self.room
+            .client()
+            .send(request)
+            .with_request_config(config)
+            .await
+            .map_err(Error::from_http)?;
 
         Ok(())
     }
@@ -969,13 +1817,25 @@ impl MatrixRtcSession {
         })
     }
 
-    fn spawn_delayed_leave_heartbeat(&self, delay_id: String) -> JoinHandle<()> {
+    /// Keep the delayed leave `delay_id` from firing. The server counts its
+    /// delay from when it took the staging, which our answer may have
+    /// reached long after: the first beat is timed from `staged_at`, when
+    /// the staging was sent, and goes out at once when the answer took
+    /// longer than a beat.
+    fn spawn_delayed_leave_heartbeat(
+        &self,
+        delay_id: String,
+        staged_at: std::time::Instant,
+    ) -> JoinHandle<()> {
         let session = self.weak_clone();
+        let heartbeat = self.inner.join_bounds.heartbeat;
 
         spawn(async move {
             let mut delay_id = delay_id;
+            let mut next_beat = heartbeat.saturating_sub(staged_at.elapsed());
             loop {
-                matrix_sdk_common::sleep::sleep(DELAYED_LEAVE_HEARTBEAT).await;
+                matrix_sdk_common::sleep::sleep(next_beat).await;
+                next_beat = heartbeat;
 
                 let Some(session) = session.upgrade() else { break };
 
@@ -1003,6 +1863,9 @@ impl MatrixRtcSession {
                     // let the membership observer heal the published leave.
                     warn!("Could not restart the delayed leave event, restaging: {error}");
 
+                    // The new leave's delay runs from this send, as the
+                    // first staging's does from `staged_at`.
+                    let restaged_at = std::time::Instant::now();
                     match session.schedule_delayed_leave().await {
                         Ok(new_delay_id) => {
                             // The old one may still be armed — the restart
@@ -1049,6 +1912,9 @@ impl MatrixRtcSession {
                             }
                             joined.delay_id = Some(new_delay_id.clone());
                             delay_id = new_delay_id;
+                            // The cancel above and the lock took time out of
+                            // the new leave's first delay.
+                            next_beat = heartbeat.saturating_sub(restaged_at.elapsed());
                         }
                         Err(error) => {
                             warn!("Could not restage the delayed leave event: {error}");
@@ -1074,7 +1940,7 @@ impl MatrixRtcSession {
                     let state = session.inner.state.lock().await;
                     match &*state {
                         SessionState::Joined(joined) => owes_a_key(&joined.unshared_memberships),
-                        SessionState::Idle | SessionState::Joining => break,
+                        SessionState::Idle | SessionState::Joining(_) => break,
                     }
                 };
                 if !owes_anybody {
@@ -1142,7 +2008,7 @@ impl MatrixRtcSession {
                                 SessionState::Joined(joined) => {
                                     (joined.transport.clone(), joined.participant.clone())
                                 }
-                                SessionState::Idle | SessionState::Joining => return,
+                                SessionState::Idle | SessionState::Joining(_) => return,
                             }
                         };
                         session
@@ -1188,11 +2054,13 @@ impl MatrixRtcSession {
         created_ts: MilliSecondsSinceUnixEpoch,
         participant: &ParticipantFields,
     ) -> Result<()> {
-        self.publish_membership(transport, expiry, Some(created_ts), participant).await?;
+        let membership_event_id =
+            self.publish_membership(transport, expiry, Some(created_ts), participant).await?;
 
         let mut state = self.inner.state.lock().await;
         if let SessionState::Joined(joined) = &mut *state {
             joined.membership_created_ts = created_ts;
+            joined.membership_event_id = membership_event_id;
         }
         Ok(())
     }
@@ -1415,6 +2283,19 @@ impl MatrixRtcSession {
                 let mut state = self.inner.state.lock().await;
                 if let SessionState::Joined(joined) = &mut *state {
                     joined.known_memberships = previous_known;
+                    // Nobody this round meant to reach got the key: they are
+                    // owed it, so the owed-key retry runs the round again in
+                    // a quiet room too. Without this a failed FIRST round
+                    // (nothing known before it) waited for a room change.
+                    joined.unshared_memberships.extend(
+                        recipients
+                            .iter()
+                            .filter(|membership| {
+                                membership.user_id != self.inner.user_id
+                                    || membership.device_id != self.inner.device_id
+                            })
+                            .map(RtcMembership::livekit_identity),
+                    );
                 }
                 return Err(error);
             }
@@ -1473,7 +2354,7 @@ impl MatrixRtcSession {
             )
         };
 
-        if let Some(stale_delay_id) = stale_delay_id
+        if let Some(stale_delay_id) = stale_delay_id.clone()
             && let Err(error) =
                 self.update_delayed_event(stale_delay_id, UpdateAction::Cancel).await
         {
@@ -1482,13 +2363,17 @@ impl MatrixRtcSession {
         }
 
         let created_ts = MilliSecondsSinceUnixEpoch::now();
-        if let Err(error) =
-            self.publish_membership(&transport, expiry, Some(created_ts), &participant).await
-        {
-            warn!("Could not re-publish the MatrixRTC membership: {error}");
-            return;
-        }
+        let membership_event_id =
+            match self.publish_membership(&transport, expiry, Some(created_ts), &participant).await
+            {
+                Ok(membership_event_id) => membership_event_id,
+                Err(error) => {
+                    warn!("Could not re-publish the MatrixRTC membership: {error}");
+                    return;
+                }
+            };
 
+        let staged_at = std::time::Instant::now();
         let new_delay_id = match self.schedule_delayed_leave().await {
             Ok(delay_id) => Some(delay_id),
             Err(error) => {
@@ -1500,11 +2385,33 @@ impl MatrixRtcSession {
         let mut state = self.inner.state.lock().await;
         let SessionState::Joined(joined) = &mut *state else { return };
         joined.membership_created_ts = created_ts;
-        joined.delay_id = new_delay_id.clone();
-        if let Some(delay_id) = new_delay_id {
-            // The old heartbeat is beating a cancelled id; replace it.
-            let heartbeat = self.spawn_delayed_leave_heartbeat(delay_id);
-            joined.tasks.push(heartbeat);
+        joined.membership_event_id = membership_event_id;
+        // A leave recorded while this ran (the join's staging, landing late)
+        // was not the one cancelled above. It guards our state key too, so
+        // it stays when this one couldn't be staged; otherwise, replaced
+        // here, it would fire with nobody beating it and wipe the membership
+        // just re-published.
+        let recorded_meanwhile =
+            joined.delay_id.clone().filter(|current| stale_delay_id.as_ref() != Some(current));
+        let orphan = match new_delay_id {
+            Some(delay_id) => {
+                joined.delay_id = Some(delay_id.clone());
+                // The old heartbeat is beating a cancelled id; replace it.
+                let heartbeat = self.spawn_delayed_leave_heartbeat(delay_id, staged_at);
+                joined.tasks.push(heartbeat);
+                recorded_meanwhile
+            }
+            None => {
+                joined.delay_id = recorded_meanwhile;
+                None
+            }
+        };
+        drop(state);
+        if let Some(orphan) = orphan {
+            debug!("Cancelling the delayed leave a late staging recorded during the re-publish");
+            if let Err(error) = self.update_delayed_event(orphan, UpdateAction::Cancel).await {
+                debug!("Could not cancel the replaced delayed leave event: {error}");
+            }
         }
     }
 
@@ -2101,7 +3008,7 @@ impl Room {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use matrix_sdk_test::{JoinedRoomBuilder, async_test, event_factory::EventFactory};
-    use ruma::{event_id, room_id};
+    use ruma::{event_id, room_id, user_id};
     use serde_json::json;
     use wiremock::{
         Mock, ResponseTemplate,
@@ -2310,6 +3217,15 @@ mod tests {
         server.mock_room_state_encryption().plain().mount().await;
 
         let room = server.sync_joined_room(&client, room_id!("!room:localhost")).await;
+        let f = EventFactory::new().room(room.room_id());
+        server
+            .mock_get_members()
+            .ok(vec![
+                f.member(client.user_id().unwrap()).into_raw(),
+                f.member(user_id!("@bob:localhost")).into_raw(),
+            ])
+            .mount()
+            .await;
 
         let _delayed = Mock::given(method("PUT"))
             .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
@@ -2324,7 +3240,7 @@ mod tests {
         server
             .mock_room_send()
             .body_matches_partial_json(json!({
-                "m.mentions": { "room": true },
+                "m.mentions": { "user_ids": ["@bob:localhost"] },
                 "m.relates_to": {
                     "rel_type": "m.reference",
                     "event_id": "$membership",
@@ -2367,6 +3283,15 @@ mod tests {
         mock_transports(&server).await;
         server.mock_room_state_encryption().plain().mount().await;
         let room = server.sync_joined_room(&client, room_id!("!room:localhost")).await;
+        let f = EventFactory::new().room(room.room_id());
+        server
+            .mock_get_members()
+            .ok(vec![
+                f.member(client.user_id().unwrap()).into_raw(),
+                f.member(user_id!("@bob:localhost")).into_raw(),
+            ])
+            .mount()
+            .await;
 
         server
             .mock_room_send_state()
@@ -2485,6 +3410,357 @@ mod tests {
             session.rtc_notification_event_id().await.as_deref(),
             Some(event_id!("$notification"))
         );
+    }
+
+    /// Joins a call that sends a notification of `notification_type` in a
+    /// room whose member list is us (joined) plus `others`, with
+    /// `service_members` as its `io.element.functional_members` hint, and
+    /// returns the `m.mentions` that notification carried.
+    async fn mentions_of_the_call_notification(
+        notification_type: RtcNotificationType,
+        others: &[(&UserId, MembershipState)],
+        service_members: &[&UserId],
+    ) -> serde_json::Value {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+        mock_transports(&server).await;
+        server.mock_room_state_encryption().plain().mount().await;
+
+        let room_id = room_id!("!room:localhost");
+        let f = EventFactory::new().room(room_id);
+
+        let mut room = JoinedRoomBuilder::new(room_id);
+        if !service_members.is_empty() {
+            room = room.add_state_event(
+                f.member_hints(service_members.iter().map(|id| (*id).to_owned()).collect())
+                    .sender(&own_user_id),
+            );
+        }
+        let room = server.sync_room(&client, room).await;
+
+        let mut members = vec![f.member(&own_user_id).into_raw()];
+        members.extend(
+            others
+                .iter()
+                .map(|(id, membership)| f.member(*id).membership(membership.clone()).into_raw()),
+        );
+        server.mock_get_members().ok(members).mount().await;
+
+        server.mock_room_send_state().ok(event_id!("$membership")).mount().await;
+        server.mock_room_send().ok(event_id!("$notification")).expect(1).mount().await;
+
+        room.matrix_rtc_session()
+            .unwrap()
+            .join(JoinConfiguration {
+                notification_type: Some(notification_type),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let requests = server.server().received_requests().await.unwrap();
+        let notification = requests
+            .iter()
+            .find(|request| {
+                request.method == wiremock::http::Method::PUT
+                    && request.url.path().contains("/send/")
+                    && request.url.path().contains("rtc.notification")
+            })
+            .expect("the join sends a call notification");
+        let body: serde_json::Value = notification.body_json().unwrap();
+        body["m.mentions"].clone()
+    }
+
+    /// A ring names every other joined member instead of mentioning the room.
+    /// A room mention notifies only from a sender with the room's notification
+    /// power level (50 by default): a plain member calling a group never rang.
+    #[async_test]
+    async fn test_a_ring_names_the_other_joined_members_instead_of_the_room() {
+        let bob = user_id!("@bob:localhost");
+        let carol = user_id!("@carol:localhost");
+        let dave = user_id!("@dave:localhost");
+
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[
+                (bob, MembershipState::Join),
+                (carol, MembershipState::Join),
+                (dave, MembershipState::Join),
+            ],
+            &[],
+        )
+        .await;
+
+        assert_eq!(mentions, json!({ "user_ids": [bob, carol, dave] }));
+    }
+
+    #[async_test]
+    async fn test_a_ring_leaves_out_the_service_members() {
+        let bob = user_id!("@bob:localhost");
+        let assistant = user_id!("@assistant-bob:localhost");
+
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[(bob, MembershipState::Join), (assistant, MembershipState::Join)],
+            &[assistant],
+        )
+        .await;
+
+        assert_eq!(mentions, json!({ "user_ids": [bob] }));
+    }
+
+    /// Only joined members are rung: not someone invited, knocking or gone.
+    #[async_test]
+    async fn test_a_ring_names_only_joined_members() {
+        let bob = user_id!("@bob:localhost");
+
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[
+                (bob, MembershipState::Join),
+                (user_id!("@invited:localhost"), MembershipState::Invite),
+                (user_id!("@knocking:localhost"), MembershipState::Knock),
+                (user_id!("@gone:localhost"), MembershipState::Leave),
+                (user_id!("@banned:localhost"), MembershipState::Ban),
+            ],
+            &[],
+        )
+        .await;
+
+        assert_eq!(mentions, json!({ "user_ids": [bob] }));
+    }
+
+    #[async_test]
+    async fn test_a_ring_in_a_dm_names_the_other_person_and_not_the_caller() {
+        let bob = user_id!("@bob:localhost");
+
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[(bob, MembershipState::Join)],
+            &[],
+        )
+        .await;
+
+        // The caller is joined too, and is not in the list.
+        assert_eq!(mentions, json!({ "user_ids": [bob] }));
+    }
+
+    /// A ring can't be addressed without the member list. It is resolved
+    /// before the membership is published, so when it can't be fetched the
+    /// join fails with nothing on the wire: no membership, no notification
+    /// and nothing to withdraw.
+    #[async_test]
+    async fn test_a_ring_without_the_member_list_fails_the_join_before_publishing() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        mock_transports(&server).await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let room = server.sync_joined_room(&client, room_id!("!room:localhost")).await;
+        server.mock_get_members().error500().expect(1..).mount().await;
+
+        // Neither the membership nor its withdrawal is sent.
+        server.mock_room_send_state().ok(event_id!("$membership")).expect(0).mount().await;
+        server.mock_room_send().ok(event_id!("$notification")).expect(0).mount().await;
+
+        let session = room.matrix_rtc_session().unwrap();
+        let result = session
+            .join(JoinConfiguration {
+                notification_type: Some(RtcNotificationType::Ring),
+                ..Default::default()
+            })
+            .await;
+        assert_matches::assert_matches!(
+            result,
+            Err(Error::MembersUnavailable),
+            "a ring nobody can be named in fails the join"
+        );
+        assert!(!session.is_joined().await);
+    }
+
+    /// A member list already synced is read from the store: the ring makes no
+    /// `/members` request of its own.
+    #[async_test]
+    async fn test_a_ring_with_the_member_list_synced_makes_no_members_request() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        mock_transports(&server).await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let room = server.sync_joined_room(&client, room_id!("!room:localhost")).await;
+
+        let f = EventFactory::new().room(room.room_id());
+        // The one request is the sync below, before the call.
+        server
+            .mock_get_members()
+            .ok(vec![
+                f.member(client.user_id().unwrap()).into_raw(),
+                f.member(user_id!("@bob:localhost")).into_raw(),
+            ])
+            .expect(1)
+            .mount()
+            .await;
+        room.sync_members().await.unwrap();
+        assert!(room.are_members_synced());
+
+        server.mock_room_send_state().ok(event_id!("$membership")).mount().await;
+        server
+            .mock_room_send()
+            .body_matches_partial_json(json!({ "m.mentions": { "user_ids": ["@bob:localhost"] } }))
+            .ok(event_id!("$notification"))
+            .expect(1)
+            .mount()
+            .await;
+
+        room.matrix_rtc_session()
+            .unwrap()
+            .join(JoinConfiguration {
+                notification_type: Some(RtcNotificationType::Ring),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
+    /// With nobody else joined there is nobody to name, and the ring rings
+    /// nobody, as a room mention in such a room did.
+    #[async_test]
+    async fn test_a_ring_with_nobody_else_in_the_room_names_nobody() {
+        let mentions = mentions_of_the_call_notification(RtcNotificationType::Ring, &[], &[]).await;
+
+        assert_eq!(mentions, json!({}));
+    }
+
+    /// An agent the room's hint doesn't list counts as a person and is named.
+    /// That is accepted: the backend doesn't wake an agent on a call
+    /// notification's mention.
+    #[async_test]
+    async fn test_a_ring_names_an_agent_missing_from_the_service_member_hint() {
+        let bob = user_id!("@bob:localhost");
+        let listed = user_id!("@assistant-bob:localhost");
+        let unlisted = user_id!("@assistant-carol:localhost");
+
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[
+                (bob, MembershipState::Join),
+                (listed, MembershipState::Join),
+                (unlisted, MembershipState::Join),
+            ],
+            &[listed],
+        )
+        .await;
+
+        assert_eq!(mentions, json!({ "user_ids": [unlisted, bob] }));
+    }
+
+    /// A ring names at most [`MAX_RING_MENTIONS`] people; a ring for a bigger
+    /// room mentions the room, as a notification without ringing does.
+    #[async_test]
+    async fn test_a_ring_for_more_people_than_the_ceiling_mentions_the_room() {
+        let people: Vec<OwnedUserId> = (0..=MAX_RING_MENTIONS)
+            .map(|n| OwnedUserId::try_from(format!("@person{n:03}:localhost")).unwrap())
+            .collect();
+        let joined = |count: usize| -> Vec<(&UserId, MembershipState)> {
+            people[..count].iter().map(|id| (id.as_ref(), MembershipState::Join)).collect()
+        };
+
+        let at_the_ceiling = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &joined(MAX_RING_MENTIONS),
+            &[],
+        )
+        .await;
+        assert_eq!(at_the_ceiling["user_ids"].as_array().unwrap().len(), MAX_RING_MENTIONS);
+        assert_eq!(at_the_ceiling.get("room"), None);
+
+        let over_the_ceiling = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &joined(MAX_RING_MENTIONS + 1),
+            &[],
+        )
+        .await;
+        assert_eq!(over_the_ceiling, json!({ "room": true }));
+    }
+
+    #[async_test]
+    async fn test_a_notification_without_ringing_still_mentions_the_room() {
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Notification,
+            &[
+                (user_id!("@bob:localhost"), MembershipState::Join),
+                (user_id!("@carol:localhost"), MembershipState::Join),
+            ],
+            &[],
+        )
+        .await;
+
+        assert_eq!(mentions, json!({ "room": true }));
+    }
+
+    /// The ring a plain member (power level 0) sends to a group notifies a
+    /// member it names, under the push rules a client evaluates once the event
+    /// is decrypted. The room mention it used to carry matched only
+    /// `.m.rule.is_room_mention` there, which needs the room's notification
+    /// power level, so the ring was filtered out.
+    #[async_test]
+    async fn test_a_ring_from_a_plain_member_notifies_a_member_it_names() {
+        use ruma::{
+            int,
+            power_levels::NotificationPowerLevels,
+            push::{PushConditionPowerLevelsCtx, PushConditionRoomCtx, Ruleset},
+            room_version_rules::{AuthorizationRules, RoomPowerLevelsRules},
+            uint,
+        };
+
+        use crate::room::PushContext;
+
+        let bob = user_id!("@bob:localhost");
+        let mentions = mentions_of_the_call_notification(
+            RtcNotificationType::Ring,
+            &[
+                (bob, MembershipState::Join),
+                (user_id!("@carol:localhost"), MembershipState::Join),
+                (user_id!("@dave:localhost"), MembershipState::Join),
+            ],
+            &[],
+        )
+        .await;
+
+        // The ring as Bob's client reads it after decryption, from a caller
+        // at the default power level 0.
+        let ring: Raw<ruma::events::AnySyncTimelineEvent> = Raw::new(&json!({
+            "type": "org.matrix.msc4075.rtc.notification",
+            "event_id": "$notification",
+            "sender": "@example:localhost",
+            "origin_server_ts": 1,
+            "content": {
+                "notification_type": "ring",
+                "sender_ts": 1,
+                "lifetime": 30_000,
+                "m.mentions": mentions,
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$membership" },
+            },
+        }))
+        .unwrap()
+        .cast_unchecked();
+
+        let power_levels = PushConditionPowerLevelsCtx::new(
+            Default::default(),
+            int!(0),
+            NotificationPowerLevels::new(),
+            RoomPowerLevelsRules::new(&AuthorizationRules::V1, None),
+        );
+        let room_ctx = PushConditionRoomCtx::new(
+            room_id!("!room:localhost").to_owned(),
+            uint!(4),
+            bob.to_owned(),
+            "Bob".to_owned(),
+        )
+        .with_power_levels(power_levels);
+        let actions =
+            PushContext::new(room_ctx, Ruleset::server_default(bob)).for_event(&ring).await;
+
+        assert!(actions.iter().any(|action| action.should_notify()), "{actions:?}");
     }
 
     #[async_test]
@@ -2859,6 +4135,1458 @@ mod tests {
     }
 }
 
+/// The time bounds of a join and what an unfinished join leaves behind
+/// (operator 2026-12-07, «Rust сам обмежує»): a ring's member read and the
+/// publish are bounded here, a failed join answers with a typed error, and
+/// nothing is published or rung once the join has answered or was dropped.
+#[cfg(all(test, not(target_family = "wasm")))]
+mod join_bound_tests {
+    use matrix_sdk_test::{JoinedRoomBuilder, async_test, event_factory::EventFactory};
+    use ruma::{event_id, owned_user_id, room_id, user_id};
+    use serde_json::{Value as JsonValue, json};
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex, query_param},
+    };
+
+    use super::*;
+    use crate::test_utils::mocks::MatrixMockServer;
+
+    const SERVICE_URL: &str = "https://rtc.example.org/livekit/jwt";
+
+    /// Bounds short enough for a test, in the production proportions.
+    const TEST_BOUNDS: JoinBounds = JoinBounds {
+        member_read: Duration::from_millis(300),
+        join: Duration::from_millis(700),
+        ring_send: Duration::from_millis(500),
+        staging: Duration::from_millis(300),
+        first_round: Duration::from_millis(300),
+        withdraw_wait: Duration::from_secs(1),
+        heartbeat: DELAYED_LEAVE_HEARTBEAT,
+    };
+
+    /// A homeserver step slower than every bound in [`TEST_BOUNDS`].
+    const SLOW: Duration = Duration::from_millis(1200);
+
+    /// Bounds a step that is slow but within them can finish under.
+    const ROOMY_BOUNDS: JoinBounds = JoinBounds {
+        member_read: Duration::from_secs(3),
+        join: Duration::from_secs(4),
+        ring_send: Duration::from_secs(3),
+        staging: Duration::from_secs(2),
+        first_round: Duration::from_secs(2),
+        withdraw_wait: Duration::from_secs(1),
+        heartbeat: DELAYED_LEAVE_HEARTBEAT,
+    };
+
+    /// A step slow enough for the test to act while it runs, well inside
+    /// [`ROOMY_BOUNDS`].
+    const LINGERING: Duration = Duration::from_millis(400);
+
+    /// When the test acts on a join started at 0, inside [`LINGERING`].
+    const ACT: Duration = Duration::from_millis(100);
+
+    fn ring() -> JoinConfiguration {
+        JoinConfiguration {
+            notification_type: Some(RtcNotificationType::Ring),
+            ..Default::default()
+        }
+    }
+
+    async fn mock_transports(server: &MatrixMockServer, delay: Option<Duration>) {
+        let mut response = ResponseTemplate::new(200).set_body_json(json!({
+            "rtc_transports": [{ "type": "livekit", "livekit_service_url": SERVICE_URL }]
+        }));
+        if let Some(delay) = delay {
+            response = response.set_delay(delay);
+        }
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/_matrix/client/unstable/org.matrix.msc4143/rtc/transports"))
+            .respond_with(response)
+            .mount(server.server())
+            .await;
+    }
+
+    /// A joined, unencrypted room with us and Bob whose transport is
+    /// advertised; its member list is mocked by the caller.
+    async fn bare_room(server: &MatrixMockServer, transports_delay: Option<Duration>) -> Room {
+        let client = server.client_builder().build().await;
+        mock_transports(server, transports_delay).await;
+        server.mock_room_state_encryption().plain().mount().await;
+        server.sync_joined_room(&client, room_id!("!room:localhost")).await
+    }
+
+    fn members(room: &Room) -> Vec<Raw<ruma::events::room::member::RoomMemberEvent>> {
+        let f = EventFactory::new().room(room.room_id());
+        vec![
+            f.member(room.own_user_id()).into_raw(),
+            f.member(user_id!("@bob:localhost")).into_raw(),
+        ]
+    }
+
+    /// [`bare_room`] whose member list comes back after `members_delay`.
+    async fn room_with_bob(server: &MatrixMockServer, members_delay: Option<Duration>) -> Room {
+        let room = bare_room(server, None).await;
+        match members_delay {
+            Some(delay) => {
+                server.mock_get_members().with_delay(delay).ok(members(&room)).mount().await
+            }
+            None => server.mock_get_members().ok(members(&room)).mount().await,
+        }
+        room
+    }
+
+    /// The membership PUT, answered after `delay`; and the withdrawal (an
+    /// empty membership on the same state key), answered at once.
+    async fn mock_membership(server: &MatrixMockServer, delay: Option<Duration>) {
+        let membership = server
+            .mock_room_send_state()
+            .body_matches_partial_json(json!({ "application": "m.call" }));
+        match delay {
+            Some(delay) => membership.with_delay(delay).ok(event_id!("$membership")).mount().await,
+            None => membership.ok(event_id!("$membership")).mount().await,
+        }
+        server.mock_room_send_state().ok(event_id!("$withdrawn")).mount().await;
+    }
+
+    async fn mock_ring(server: &MatrixMockServer, delay: Option<Duration>) {
+        match delay {
+            Some(delay) => {
+                server
+                    .mock_room_send()
+                    .with_delay(delay)
+                    .ok(event_id!("$notification"))
+                    .mount()
+                    .await
+            }
+            None => server.mock_room_send().ok(event_id!("$notification")).mount().await,
+        }
+    }
+
+    /// What reached the homeserver: the bodies of our membership PUTs, in
+    /// order (a withdrawal is `{}`; the staged delayed leave is left out),
+    /// and how many call notifications.
+    async fn traffic(server: &MatrixMockServer) -> (Vec<JsonValue>, usize) {
+        let requests = server.server().received_requests().await.unwrap();
+        let memberships = requests
+            .iter()
+            .filter(|request| {
+                request.method == wiremock::http::Method::PUT
+                    && request.url.path().contains("/state/")
+                    && request.url.path().contains(CALL_MEMBER_EVENT_TYPE)
+                    && !request.url.query().is_some_and(|query| query.contains("msc4140.delay"))
+            })
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        let rings = requests
+            .iter()
+            .filter(|request| {
+                request.method == wiremock::http::Method::PUT
+                    && request.url.path().contains("/send/")
+                    && request.url.path().contains("rtc.notification")
+            })
+            .count();
+        (memberships, rings)
+    }
+
+    fn is_withdrawal(body: &JsonValue) -> bool {
+        body.as_object().is_some_and(|object| object.is_empty())
+    }
+
+    fn withdrawals(memberships: &[JsonValue]) -> usize {
+        memberships.iter().filter(|body| is_withdrawal(body)).count()
+    }
+
+    /// Polls `condition` until it holds, for a clean-up that runs in a task
+    /// of its own; gives up after two seconds.
+    async fn eventually<F: Future<Output = bool>>(mut condition: impl FnMut() -> F) {
+        for _ in 0..100 {
+            if condition().await {
+                return;
+            }
+            matrix_sdk_common::sleep::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn wait_for_a_withdrawal(server: &MatrixMockServer) {
+        eventually(|| async { withdrawals(&traffic(server).await.0) > 0 }).await;
+    }
+
+    fn spawn_join(
+        session: &Arc<MatrixRtcSession>,
+        configuration: JoinConfiguration,
+    ) -> JoinHandle<Result<()>> {
+        let session = session.clone();
+        spawn(async move { session.join(configuration).await })
+    }
+
+    /// The delayed leave's staging, answered `delay-1` after `delay`, and
+    /// every update of a delayed event, answered at once. Mounted ahead of
+    /// the membership mocks, which would otherwise answer the staging.
+    async fn mock_delayed_leave(server: &MatrixMockServer, delay: Duration) {
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(query_param("org.matrix.msc4140.delay", "10000"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_json(json!({ "delay_id": "delay-1" })),
+            )
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/unstable/org.matrix.msc4140/delayed_events/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+    }
+
+    /// How many delayed leaves were staged.
+    async fn stagings(server: &MatrixMockServer) -> usize {
+        let requests = server.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| {
+                request.method == wiremock::http::Method::PUT
+                    && request.url.query().is_some_and(|query| query.contains("msc4140.delay"))
+            })
+            .count()
+    }
+
+    /// How many updates of `delay-1` asked for `action`.
+    async fn updates_of_delay_1(server: &MatrixMockServer, action: &str) -> usize {
+        let requests = server.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| {
+                request.method == wiremock::http::Method::POST
+                    && request.url.path().ends_with("/delayed_events/delay-1")
+                    && request.body_json::<JsonValue>().unwrap()["action"] == action
+            })
+            .count()
+    }
+
+    async fn recorded_delay_id(session: &MatrixRtcSession) -> Option<String> {
+        match &*session.inner.state.lock().await {
+            SessionState::Joined(joined) => joined.delay_id.clone(),
+            _ => None,
+        }
+    }
+
+    /// A live membership of ours under our state key, as `event_id`.
+    fn own_membership(
+        room: &Room,
+        event_id: &EventId,
+    ) -> matrix_sdk_test::event_factory::EventBuilder<
+        ruma::events::call::member::CallMemberEventContent,
+    > {
+        let client = room.client();
+        let (user_id, device_id) = (client.user_id().unwrap(), client.device_id().unwrap());
+        EventFactory::new()
+            .call_membership_state(user_id.to_owned(), device_id.to_string())
+            .set_livekit_focus(
+                Some(room.room_id().to_string()),
+                None,
+                None,
+                Some(SERVICE_URL.to_owned()),
+            )
+            .state_key(membership_state_key(user_id, device_id))
+            .event_id(event_id)
+    }
+
+    /// Bob is in the call, but the store can't place him in the room, and
+    /// his look-up answers after [`SLOW`]: a join's first key round waits
+    /// for it, so a join with [`ROOMY_BOUNDS`] is still answering after its
+    /// delayed leave has been staged and recorded.
+    async fn slow_first_round(server: &MatrixMockServer, room: &Room) {
+        let bob = owned_user_id!("@bob:localhost");
+        let membership = EventFactory::new()
+            .call_membership_state(bob.clone(), "BOB".to_owned())
+            .set_livekit_focus(
+                Some(room.room_id().to_string()),
+                None,
+                None,
+                Some(SERVICE_URL.to_owned()),
+            )
+            .state_key(membership_state_key(&bob, ruma::device_id!("BOB")))
+            .event_id(event_id!("$bob-membership"));
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id()).add_state_event(membership),
+            )
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/rooms/.*/state/m\.room\.member/(%40|@)bob(%3A|:)localhost$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(SLOW)
+                    .set_body_json(json!({ "membership": "join" })),
+            )
+            .mount(server.server())
+            .await;
+    }
+
+    /// Polls `joining` until its call holds a recorded delayed leave; the
+    /// join is still answering then.
+    async fn until_the_delay_is_recorded(
+        session: &MatrixRtcSession,
+        joining: &mut std::pin::Pin<Box<impl Future<Output = Result<()>>>>,
+    ) {
+        loop {
+            let polled = tokio::time::timeout(Duration::from_millis(20), &mut *joining).await;
+            assert!(polled.is_err(), "the join waits for its first key round");
+            if recorded_delay_id(session).await.is_some() {
+                break;
+            }
+        }
+    }
+
+    /// The membership PUTs answer `$membership-1`, `$membership-2`, … in
+    /// turn; a withdrawal answers too.
+    async fn mock_numbered_memberships(server: &MatrixMockServer) {
+        let published = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(wiremock::matchers::body_partial_json(json!({ "application": "m.call" })))
+            .respond_with(move |_: &wiremock::Request| {
+                let n = published.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "event_id": format!("$membership-{n}") }))
+            })
+            .mount(server.server())
+            .await;
+        server.mock_room_send_state().ok(event_id!("$withdrawn")).mount().await;
+    }
+
+    /// Whether our membership was withdrawn (a leave written, or the
+    /// delayed one fired) within three seconds.
+    async fn withdrawn_within_time(server: &MatrixMockServer) -> bool {
+        within_time(Duration::from_secs(3), || async {
+            let (memberships, _) = traffic(server).await;
+            withdrawals(&memberships) > 0 || updates_of_delay_1(server, "send").await > 0
+        })
+        .await
+    }
+
+    /// Polls `joining` until the join is installed; it is still answering.
+    async fn until_joined(
+        session: &MatrixRtcSession,
+        joining: &mut std::pin::Pin<Box<impl Future<Output = Result<()>>>>,
+    ) {
+        loop {
+            let polled = tokio::time::timeout(Duration::from_millis(20), &mut *joining).await;
+            assert!(polled.is_err(), "the join waits for its slow staging");
+            if session.is_joined().await {
+                break;
+            }
+        }
+    }
+
+    /// The stagings of the delayed leave, answered in turn: `delay` later,
+    /// with the delay id, or a 500 when it is `None`; the last answer
+    /// repeats. Every update of a delayed event is answered at once.
+    async fn mock_stagings(
+        server: &MatrixMockServer,
+        answers: Vec<(Duration, Option<&'static str>)>,
+    ) {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(query_param("org.matrix.msc4140.delay", "10000"))
+            .respond_with(move |_: &wiremock::Request| {
+                let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (delay, delay_id) = answers[n.min(answers.len() - 1)];
+                match delay_id {
+                    Some(delay_id) => ResponseTemplate::new(200)
+                        .set_delay(delay)
+                        .set_body_json(json!({ "delay_id": delay_id })),
+                    None => ResponseTemplate::new(500).set_delay(delay).set_body_json(json!({
+                        "errcode": "M_UNKNOWN",
+                        "error": "no",
+                    })),
+                }
+            })
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/unstable/org.matrix.msc4140/delayed_events/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+    }
+
+    /// Polls `condition` until it holds or `limit` passes; whether it held.
+    async fn within_time<F: Future<Output = bool>>(
+        limit: Duration,
+        mut condition: impl FnMut() -> F,
+    ) -> bool {
+        let started = std::time::Instant::now();
+        while started.elapsed() < limit {
+            if condition().await {
+                return true;
+            }
+            matrix_sdk_common::sleep::sleep(Duration::from_millis(10)).await;
+        }
+        condition().await
+    }
+
+    /// A member list that doesn't come in time fails the ring as «members
+    /// unavailable», before anything is published.
+    #[async_test]
+    async fn test_a_slow_member_read_fails_the_ring_with_nothing_sent() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, Some(SLOW)).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        let result = session.join(ring()).await;
+
+        assert_matches::assert_matches!(result, Err(Error::MembersUnavailable));
+        assert_eq!(traffic(&server).await, (vec![], 0));
+        assert!(!session.is_joined().await);
+    }
+
+    /// A membership PUT that doesn't answer in time fails the join as «timed
+    /// out»; the membership it may have published is withdrawn and nobody is
+    /// rung.
+    #[async_test]
+    async fn test_a_slow_membership_put_times_the_join_out_and_withdraws_it() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, Some(SLOW)).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        let result = session.join(ring()).await;
+
+        assert_matches::assert_matches!(result, Err(Error::JoinTimedOut));
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        assert_eq!(rings, 0);
+        assert!(!session.is_joined().await);
+    }
+
+    /// The deadline bounds STARTING the ring. A ring that started in time
+    /// and answers after the deadline, inside its own bound, has rung: the
+    /// join holds and is installed rather than failing after the phones
+    /// rang.
+    #[async_test]
+    async fn test_a_ring_started_in_time_finishes_and_the_join_holds() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, Some(Duration::from_millis(600))).await;
+        mock_ring(&server, Some(Duration::from_millis(800))).await;
+
+        let bounds = JoinBounds {
+            join: Duration::from_millis(1000),
+            ring_send: Duration::from_millis(1500),
+            ..TEST_BOUNDS
+        };
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(bounds);
+        session.join(ring()).await.unwrap();
+
+        assert!(session.is_joined().await);
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(withdrawals(&memberships), 0, "{memberships:?}");
+        assert_eq!(rings, 1);
+    }
+
+    /// A ring request slower than its own bound may have rung, so it is not
+    /// «timed out»: the join fails as an unconfirmed ring and withdraws the
+    /// membership it rang for.
+    #[async_test]
+    async fn test_a_ring_slower_than_its_own_bound_fails_and_withdraws() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, Some(SLOW)).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        let result = session.join(ring()).await;
+
+        assert_matches::assert_matches!(result, Err(Error::RingUnconfirmed));
+        let (memberships, _) = traffic(&server).await;
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        assert!(!session.is_joined().await);
+    }
+
+    /// «Timed out» always means nobody was rung, wherever the time ran out:
+    /// discovery, the membership PUT, or a ring slower than the deadline.
+    #[async_test]
+    async fn test_a_timed_out_join_rang_nobody() {
+        for slow_step in ["discovery", "membership", "ring"] {
+            let server = MatrixMockServer::new().await;
+            let room = if slow_step == "discovery" {
+                let room = bare_room(&server, Some(SLOW)).await;
+                server.mock_get_members().ok(members(&room)).mount().await;
+                room
+            } else {
+                room_with_bob(&server, None).await
+            };
+            mock_membership(&server, (slow_step == "membership").then_some(SLOW)).await;
+            mock_ring(&server, (slow_step == "ring").then_some(SLOW)).await;
+
+            let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+            let result = session.join(ring()).await;
+
+            let rings = traffic(&server).await.1;
+            assert!(
+                !(matches!(result, Err(Error::JoinTimedOut)) && rings > 0),
+                "{slow_step}: timed out after ringing {rings} time(s)"
+            );
+            assert!(result.is_err(), "{slow_step}");
+        }
+    }
+
+    /// What follows the ring — staging the delayed leave, looking up call
+    /// members the store can't place, the first key round — doesn't hold the
+    /// join's answer past its bounds, and the staging goes out once.
+    #[async_test]
+    async fn test_slow_steps_after_the_ring_do_not_hold_the_join() {
+        // Far past the bounds, so the margin below survives a loaded Mac.
+        const HANGING: Duration = Duration::from_secs(20);
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_delayed_leave(&server, HANGING).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+        // A call member the store has no `m.room.member` for: looked up.
+        let carol = user_id!("@carol:localhost");
+        let f = EventFactory::new().room(room.room_id());
+        let carol_membership = f
+            .call_membership_state(carol.to_owned(), "CAROL".to_owned())
+            .set_livekit_focus(
+                Some(room.room_id().to_string()),
+                None,
+                None,
+                Some(SERVICE_URL.to_owned()),
+            )
+            .state_key(membership_state_key(carol, ruma::device_id!("CAROL")))
+            .event_id(event_id!("$carol"));
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id()).add_state_event(carol_membership),
+            )
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/m.room.member/.*carol.*"))
+            .respond_with(ResponseTemplate::new(200).set_delay(HANGING).set_body_json(json!({
+                "membership": "join"
+            })))
+            .mount(server.server())
+            .await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        let started = std::time::Instant::now();
+        session.join(ring()).await.unwrap();
+        let took = started.elapsed();
+
+        assert!(session.is_joined().await);
+        // Staging (300 ms) and the first round (300 ms) against a homeserver
+        // that takes 20 s to answer either.
+        assert!(took < Duration::from_secs(8), "the join took {took:?}");
+        assert_eq!(stagings(&server).await, 1, "the staging went out once");
+    }
+
+    /// A staging slower than the join waits for lands after the join
+    /// answered: its delay id is recorded and the heartbeat keeps it from
+    /// firing. Dropped, the leave the server holds would fire ~10 s into the
+    /// call and every peer would see us leave and come back.
+    #[async_test]
+    async fn test_a_staging_that_lands_late_is_recorded_and_beats() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_delayed_leave(&server, SLOW).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let bounds = JoinBounds { heartbeat: Duration::from_millis(200), ..TEST_BOUNDS };
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(bounds);
+        session.join(ring()).await.unwrap();
+        assert_eq!(recorded_delay_id(&session).await, None, "the staging is still out");
+
+        eventually(|| async { recorded_delay_id(&session).await.is_some() }).await;
+        assert_eq!(recorded_delay_id(&session).await.as_deref(), Some("delay-1"));
+        eventually(|| async { updates_of_delay_1(&server, "restart").await > 0 }).await;
+        assert!(updates_of_delay_1(&server, "restart").await > 0, "the heartbeat runs");
+        assert_eq!(stagings(&server).await, 1, "the staging went out once");
+        assert_eq!(updates_of_delay_1(&server, "cancel").await, 0);
+    }
+
+    /// The server counts a delayed leave's 10 s from when it took the
+    /// staging. An answer slower than a heartbeat (here 1.5 s against 1 s)
+    /// beats at once when it is recorded: a first beat a whole interval
+    /// later would come after the leave fired, on a slow link.
+    #[async_test]
+    async fn test_a_staging_answered_after_a_beat_beats_at_once() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(Duration::from_millis(1500), Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let bounds = JoinBounds { heartbeat: Duration::from_secs(1), ..TEST_BOUNDS };
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(bounds);
+        session.join(ring()).await.unwrap();
+        let recorded = within_time(Duration::from_secs(5), || async {
+            recorded_delay_id(&session).await.is_some()
+        })
+        .await;
+        assert!(recorded, "the late staging is recorded");
+        let recorded_at = std::time::Instant::now();
+
+        let beaten = within_time(Duration::from_secs(3), || async {
+            updates_of_delay_1(&server, "restart").await > 0
+        })
+        .await;
+        let first_beat = recorded_at.elapsed();
+        assert!(beaten, "the heartbeat runs");
+        assert!(
+            first_beat < Duration::from_millis(600),
+            "the first beat came {first_beat:?} after the id was recorded"
+        );
+    }
+
+    /// A restage after a failed restart, answered after a beat: the new
+    /// leave's delay ran from the restage's send, so its first beat goes out
+    /// at once, not a full beat after the answer.
+    #[async_test]
+    async fn test_a_restage_answered_after_a_beat_beats_at_once() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/delayed_events/delay-1$"))
+            .and(wiremock::matchers::body_partial_json(json!({ "action": "restart" })))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "errcode": "M_NOT_FOUND",
+                "error": "gone",
+            })))
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        mock_stagings(
+            &server,
+            vec![(Duration::ZERO, Some("delay-1")), (Duration::from_millis(1500), Some("delay-2"))],
+        )
+        .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let bounds = JoinBounds { heartbeat: Duration::from_secs(1), ..TEST_BOUNDS };
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(bounds);
+        session.join(ring()).await.unwrap();
+        let restaged = within_time(Duration::from_secs(6), || async {
+            recorded_delay_id(&session).await.as_deref() == Some("delay-2")
+        })
+        .await;
+        assert!(restaged, "the restage is recorded");
+        let recorded_at = std::time::Instant::now();
+
+        let beaten = within_time(Duration::from_secs(3), || async {
+            let requests = server.server().received_requests().await.unwrap();
+            requests.iter().any(|request| {
+                request.url.path().ends_with("/delayed_events/delay-2")
+                    && request.body_json::<JsonValue>().unwrap()["action"] == "restart"
+            })
+        })
+        .await;
+        let first_beat = recorded_at.elapsed();
+        assert!(beaten, "the restaged leave is beaten");
+        assert!(
+            first_beat < Duration::from_millis(600),
+            "the first beat came {first_beat:?} after the restage was recorded"
+        );
+    }
+
+    /// The self-heal re-publishes while the join's staging is still out:
+    /// the re-publish read no delayed leave, the staging then recorded
+    /// `delay-1`, and the re-publish staged `delay-2` over it. `delay-1` is
+    /// cancelled, or it fires with nobody beating it and wipes the
+    /// membership just re-published.
+    #[async_test]
+    async fn test_a_staging_racing_a_re_publish_leaves_no_leave_unbeaten() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(
+            &server,
+            vec![
+                (Duration::from_millis(800), Some("delay-1")),
+                (Duration::from_millis(1600), Some("delay-2")),
+            ],
+        )
+        .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        session.join(ring()).await.unwrap();
+        assert_eq!(recorded_delay_id(&session).await, None, "the staging is still out");
+        session.republish_membership().await;
+
+        assert_eq!(recorded_delay_id(&session).await.as_deref(), Some("delay-2"));
+        let cancelled = within_time(Duration::from_secs(2), || async {
+            updates_of_delay_1(&server, "cancel").await > 0
+        })
+        .await;
+        assert!(cancelled, "delay-1, recorded during the re-publish, is cancelled");
+    }
+
+    /// A staging that lands after the call was left and joined again on the
+    /// same session belongs to the call that ended: it is cancelled, not
+    /// recorded into the new one (whose own staging failed here).
+    #[async_test]
+    async fn test_a_staging_that_lands_after_a_rejoin_is_cancelled() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(
+            &server,
+            vec![(Duration::from_millis(1000), Some("delay-1")), (Duration::ZERO, None)],
+        )
+        .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        session.join(ring()).await.unwrap();
+        session.leave().await.unwrap();
+        session.join(ring()).await.unwrap();
+        assert!(session.is_joined().await);
+
+        let cancelled = within_time(Duration::from_secs(3), || async {
+            updates_of_delay_1(&server, "cancel").await > 0
+        })
+        .await;
+        assert!(cancelled, "the first call's staging is cancelled");
+        assert_eq!(recorded_delay_id(&session).await, None, "not recorded into the new call");
+    }
+
+    /// The app's ceiling drops a join that has just joined, and the person
+    /// tries again at once: the retry joins (it isn't the duplicate of a
+    /// call being left), and nothing the dropped join left behind takes the
+    /// new call down.
+    #[async_test]
+    async fn test_a_join_retried_right_after_a_joined_join_was_dropped_joins() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1")), (Duration::ZERO, Some("delay-2"))])
+            .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        loop {
+            let polled = tokio::time::timeout(Duration::from_millis(20), &mut joining).await;
+            assert!(polled.is_err(), "the join waits for its slow staging");
+            if session.is_joined().await {
+                break;
+            }
+        }
+        // Dropped after it joined, and retried in the same breath.
+        drop(joining);
+        session.join(ring()).await.unwrap();
+
+        matrix_sdk_common::sleep::sleep(Duration::from_millis(1500)).await;
+        assert!(session.is_joined().await, "the retry's call stands");
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(withdrawals(&memberships), 0, "nothing took the call down: {memberships:?}");
+        assert_eq!(memberships.len(), 2, "the retry published its own membership");
+        assert_eq!(rings, 2, "the retry rang");
+    }
+
+    /// The guard of an older join, run after a newer join of the session
+    /// joined, leaves the newer call alone.
+    #[async_test]
+    async fn test_an_older_joins_guard_leaves_a_newer_call_alone() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(Duration::ZERO, Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        session.join(ring()).await.unwrap();
+        let first = match &*session.inner.state.lock().await {
+            SessionState::Joined(joined) => joined.attempt,
+            _ => panic!("joined"),
+        };
+        session.leave().await.unwrap();
+        session.join(ring()).await.unwrap();
+        let withdrawn = withdrawals(&traffic(&server).await.0);
+
+        drop(LeaveIfDropped::new(session.strong_clone(), first));
+        matrix_sdk_common::sleep::sleep(Duration::from_millis(500)).await;
+        assert!(session.is_joined().await, "the newer call stands");
+        assert_eq!(withdrawals(&traffic(&server).await.0), withdrawn, "nothing more withdrawn");
+    }
+
+    /// The join that has just joined is dropped while something else holds
+    /// the session's lock, so its drop can't take the call out at once, and
+    /// the person retries before the leave it spawned runs: the retry joins,
+    /// rather than answering `Ok` as the duplicate of a call being left.
+    #[async_test]
+    async fn test_a_join_retried_while_a_dropped_joins_leave_waits_joins() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1")), (Duration::ZERO, Some("delay-2"))])
+            .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        loop {
+            let polled = tokio::time::timeout(Duration::from_millis(20), &mut joining).await;
+            assert!(polled.is_err(), "the join waits for its slow staging");
+            if session.is_joined().await {
+                break;
+            }
+        }
+        // The lock is busy when the join is dropped; the retry comes before
+        // the leave the drop spawned has run.
+        let busy = session.inner.state.lock().await;
+        let mut updates = session.subscribe();
+        drop(joining);
+        drop(busy);
+        session.join(ring()).await.unwrap();
+
+        matrix_sdk_common::sleep::sleep(Duration::from_millis(1500)).await;
+        assert!(session.is_joined().await, "the retry's call stands");
+        let mut heard = Vec::new();
+        while let Ok(update) = updates.try_recv() {
+            heard.push(update);
+        }
+        let ended = heard.iter().filter(|u| matches!(u, MatrixRtcUpdate::Ended { .. })).count();
+        assert_eq!(ended, 1, "the dropped call ended once: {heard:?}");
+        assert!(
+            matches!(heard.first(), Some(MatrixRtcUpdate::Ended { .. })),
+            "before any update of the retry's call: {heard:?}"
+        );
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(withdrawals(&memberships), 0, "nothing took the call down: {memberships:?}");
+        assert_eq!(memberships.len(), 2, "the retry published its own membership");
+        assert_eq!(rings, 2, "the retry rang");
+    }
+
+    /// A dropped join's withdrawal finds the session idle, but the room
+    /// already holds a newer membership under our state key (a retry's, or
+    /// a redial's through another handle): it leaves that one standing, and
+    /// cancels its own delayed leave rather than fire it on the newer one.
+    #[async_test]
+    async fn test_a_dropped_joins_withdrawal_leaves_a_newer_membership_standing() {
+        let server = MatrixMockServer::new().await;
+        let room = bare_room(&server, None).await;
+        slow_first_round(&server, &room).await;
+        mock_stagings(&server, vec![(Duration::ZERO, Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let mut joining = Box::pin(session.join(JoinConfiguration::default()));
+        until_the_delay_is_recorded(&session, &mut joining).await;
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-newer"))),
+            )
+            .await;
+
+        drop(joining);
+        let cancelled = within_time(Duration::from_secs(3), || async {
+            updates_of_delay_1(&server, "cancel").await > 0
+        })
+        .await;
+        assert!(cancelled, "the dropped join's delayed leave is cancelled");
+        assert!(!session.is_joined().await, "the dropped join's call ended");
+        let (memberships, _) = traffic(&server).await;
+        assert_eq!(withdrawals(&memberships), 0, "the newer membership stands: {memberships:?}");
+        assert_eq!(updates_of_delay_1(&server, "send").await, 0, "no delayed leave fired");
+    }
+
+    /// The room still holds the membership ours replaced (an earlier call's,
+    /// live), because our echo hasn't synced, when the join is dropped: that
+    /// one is older, not newer, and ours is withdrawn.
+    #[async_test]
+    async fn test_a_dropped_join_withdraws_its_membership_over_an_older_one() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-older"))),
+            )
+            .await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        until_joined(&session, &mut joining).await;
+
+        drop(joining);
+        assert!(withdrawn_within_time(&server).await, "ours is withdrawn");
+    }
+
+    /// The same for a join that never finished: the membership ours
+    /// replaced, still in the store, doesn't stop the withdrawal.
+    #[async_test]
+    async fn test_an_unfinished_join_withdraws_its_membership_over_an_older_one() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-older"))),
+            )
+            .await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+        joining.await.unwrap().unwrap();
+
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 0);
+        assert_eq!(withdrawals(&memberships), 1, "{memberships:?}");
+    }
+
+    /// A redial on a slow link: the dropped join's membership ($membership-1)
+    /// is left to the retry, the retry publishes $membership-2 and is
+    /// cancelled, and by then the store shows $membership-1's echo, not
+    /// $membership-2's. Both are this session's own: the retry's is
+    /// withdrawn, not left standing with no delayed leave.
+    #[async_test]
+    async fn test_a_cancelled_retry_withdraws_its_membership_over_the_dropped_joins() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1"))]).await;
+        let published = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(wiremock::matchers::body_partial_json(json!({ "application": "m.call" })))
+            .respond_with(move |_: &wiremock::Request| {
+                let n = published.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                // The retry's PUT is slow.
+                let delay = if n == 1 { Duration::ZERO } else { LINGERING };
+                ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_json(json!({ "event_id": format!("$membership-{n}") }))
+            })
+            .mount(server.server())
+            .await;
+        server.mock_room_send_state().ok(event_id!("$withdrawn")).mount().await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let mut joining = Box::pin(session.join(JoinConfiguration::default()));
+        until_joined(&session, &mut joining).await;
+        // Dropped while the lock is busy: the retry takes the call out and
+        // the dropped join's withdrawal leaves the membership to it.
+        let busy = session.inner.state.lock().await;
+        drop(joining);
+        drop(busy);
+        // Polled at once, so it takes the lock before the leave the drop
+        // spawned: the retry takes the call out, not that leave.
+        let mut retry = Box::pin(session.join(JoinConfiguration::default()));
+        assert!(tokio::time::timeout(ACT, &mut retry).await.is_err(), "the retry's PUT is out");
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-1"))),
+            )
+            .await;
+        session.leave().await.unwrap();
+        retry.await.unwrap();
+
+        assert!(withdrawn_within_time(&server).await, "the retry's membership is withdrawn");
+        assert!(!session.is_joined().await);
+    }
+
+    /// A join dropped after it joined while the lock was busy; the retry
+    /// takes its call out and then fails before it publishes. The dropped
+    /// join's delayed leave (staged and recorded) is cancelled, not fired,
+    /// and the membership is withdrawn: nothing is left standing.
+    #[async_test]
+    async fn test_a_retry_that_fails_before_publishing_withdraws_a_busy_dropped_joins_membership() {
+        let server = MatrixMockServer::new().await;
+        let room = bare_room(&server, None).await;
+        slow_first_round(&server, &room).await;
+        // The retry rings and can't read the members (the dropped join
+        // didn't ring, so it never read them).
+        server
+            .mock_get_members()
+            .with_delay(LINGERING)
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "errcode": "M_FORBIDDEN",
+                "error": "no",
+            })))
+            .mount()
+            .await;
+        mock_stagings(&server, vec![(Duration::ZERO, Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let mut joining = Box::pin(session.join(JoinConfiguration::default()));
+        until_the_delay_is_recorded(&session, &mut joining).await;
+        let busy = session.inner.state.lock().await;
+        drop(joining);
+        drop(busy);
+        assert_matches::assert_matches!(session.join(ring()).await, Err(Error::MembersUnavailable));
+
+        wait_for_a_withdrawal(&server).await;
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 0);
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        assert_eq!(updates_of_delay_1(&server, "cancel").await, 1, "the old leave is cancelled");
+        assert_eq!(updates_of_delay_1(&server, "send").await, 0, "and not fired");
+        assert!(!session.is_joined().await);
+    }
+
+    /// A participant update re-published our membership before the join was
+    /// dropped: the room's membership is the updated one, still ours, and
+    /// the dropped join withdraws it.
+    #[async_test]
+    async fn test_a_dropped_join_withdraws_its_updated_membership() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1"))]).await;
+        mock_numbered_memberships(&server).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        until_joined(&session, &mut joining).await;
+        session.update_language(Some("uk".to_owned())).await.unwrap();
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-2"))),
+            )
+            .await;
+
+        drop(joining);
+        assert!(withdrawn_within_time(&server).await, "our updated membership is withdrawn");
+    }
+
+    /// The same after the membership's refresh.
+    #[async_test]
+    async fn test_a_dropped_join_withdraws_its_refreshed_membership() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1"))]).await;
+        mock_numbered_memberships(&server).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        until_joined(&session, &mut joining).await;
+        let (transport, expiry, participant) = match &*session.inner.state.lock().await {
+            SessionState::Joined(joined) => {
+                (joined.transport.clone(), joined.membership_expiry, joined.participant.clone())
+            }
+            _ => panic!("joined"),
+        };
+        session
+            .refresh_membership_once(
+                &transport,
+                expiry,
+                MilliSecondsSinceUnixEpoch::now(),
+                &participant,
+            )
+            .await
+            .unwrap();
+        server
+            .sync_room(
+                &room.client(),
+                JoinedRoomBuilder::new(room.room_id())
+                    .add_state_event(own_membership(&room, event_id!("$membership-2"))),
+            )
+            .await;
+
+        drop(joining);
+        assert!(withdrawn_within_time(&server).await, "our refreshed membership is withdrawn");
+    }
+
+    /// The self-heal re-published our membership before the join was
+    /// dropped: the room's membership is that re-published one, still ours,
+    /// and the dropped join withdraws it.
+    #[async_test]
+    async fn test_a_dropped_join_withdraws_its_re_published_membership() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1")), (Duration::ZERO, Some("delay-2"))])
+            .await;
+        let published = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(wiremock::matchers::body_partial_json(json!({ "application": "m.call" })))
+            .respond_with(move |_: &wiremock::Request| {
+                let n = published.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "event_id": format!("$membership-{n}") }))
+            })
+            .mount(server.server())
+            .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let mut joining = Box::pin(session.join(ring()));
+        loop {
+            let polled = tokio::time::timeout(Duration::from_millis(20), &mut joining).await;
+            assert!(polled.is_err(), "the join waits for its slow staging");
+            if session.is_joined().await {
+                break;
+            }
+        }
+        session.republish_membership().await;
+        let client = room.client();
+        let republished = EventFactory::new()
+            .call_membership_state(
+                client.user_id().unwrap().to_owned(),
+                client.device_id().unwrap().to_string(),
+            )
+            .set_livekit_focus(
+                Some(room.room_id().to_string()),
+                None,
+                None,
+                Some(SERVICE_URL.to_owned()),
+            )
+            .state_key(membership_state_key(client.user_id().unwrap(), client.device_id().unwrap()))
+            .event_id(event_id!("$membership-2"));
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room.room_id()).add_state_event(republished))
+            .await;
+
+        drop(joining);
+        let withdrawn = within_time(Duration::from_secs(3), || async {
+            let (memberships, _) = traffic(&server).await;
+            withdrawals(&memberships) > 0
+                || server.server().received_requests().await.unwrap().iter().any(|request| {
+                    request.url.path().contains("/delayed_events/")
+                        && request.body_json::<JsonValue>().unwrap()["action"] == "send"
+                })
+        })
+        .await;
+        assert!(withdrawn, "our re-published membership is withdrawn");
+    }
+
+    /// A join dropped after it joined, while it waits for the staging and
+    /// the first key round, leaves the call it joined: the app cancelled it
+    /// and doesn't think it is in a call.
+    #[async_test]
+    async fn test_a_join_dropped_after_joining_leaves_the_call() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_stagings(&server, vec![(SLOW, Some("delay-1"))]).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS));
+        let join = spawn_join(&session, ring());
+        let joined =
+            within_time(Duration::from_secs(2), || async { session.is_joined().await }).await;
+        assert!(joined, "the join installed");
+        join.abort();
+
+        let left =
+            within_time(Duration::from_secs(2), || async { !session.is_joined().await }).await;
+        assert!(left, "the dropped join left its call");
+        wait_for_a_withdrawal(&server).await;
+        assert_eq!(withdrawals(&traffic(&server).await.0), 1);
+    }
+
+    /// A staging that lands after the call was left is cancelled: it would
+    /// fire 10 s later against whatever membership holds our state key.
+    #[async_test]
+    async fn test_a_staging_that_lands_after_a_leave_is_cancelled() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_delayed_leave(&server, SLOW).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        session.join(ring()).await.unwrap();
+        session.leave().await.unwrap();
+
+        eventually(|| async { updates_of_delay_1(&server, "cancel").await > 0 }).await;
+        assert_eq!(updates_of_delay_1(&server, "cancel").await, 1, "the late staging is cancelled");
+        assert_eq!(updates_of_delay_1(&server, "restart").await, 0, "and never beaten");
+        assert!(!session.is_joined().await);
+    }
+
+    /// The background withdrawal of a failed join retries a rate limit, a
+    /// bounded number of times: one 429 must not leave the membership up for
+    /// its 4 h expiry, and a homeserver that keeps refusing must not keep
+    /// the task alive.
+    #[async_test]
+    async fn test_a_rate_limited_withdrawal_is_retried_a_bounded_number_of_times() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(wiremock::matchers::body_json(json!({})))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+                "errcode": "M_LIMIT_EXCEEDED",
+                "error": "slow down",
+                "retry_after_ms": 10,
+            })))
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, Some(SLOW)).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(TEST_BOUNDS);
+        let result = session.join(ring()).await;
+        assert_matches::assert_matches!(result, Err(Error::RingUnconfirmed));
+
+        eventually(|| async { withdrawals(&traffic(&server).await.0) >= 3 }).await;
+        matrix_sdk_common::sleep::sleep(Duration::from_millis(500)).await;
+        let attempts = withdrawals(&traffic(&server).await.0);
+        assert_eq!(attempts, 3, "the withdrawal was tried {attempts} time(s)");
+    }
+
+    /// A hang-up while the ring's member list is read: the join stops there,
+    /// before the membership PUT, and rings nobody.
+    #[async_test]
+    async fn test_leaving_during_the_member_read_publishes_and_rings_nothing() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, Some(LINGERING)).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+
+        joining.await.unwrap().unwrap();
+        assert_eq!(traffic(&server).await, (vec![], 0));
+        assert!(!session.is_joined().await);
+    }
+
+    /// A hang-up while the membership PUT is out: the join doesn't ring and
+    /// takes its membership back.
+    #[async_test]
+    async fn test_leaving_during_the_membership_put_rings_nobody_and_withdraws_it() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+
+        joining.await.unwrap().unwrap();
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 0);
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        assert!(!session.is_joined().await);
+    }
+
+    /// The withdrawal an earlier call in this room left in the store (an
+    /// empty membership under our state key, another event id) is not a
+    /// redial's membership: it must not stop an unfinished join from
+    /// withdrawing its own.
+    #[async_test]
+    async fn test_an_earlier_calls_withdrawn_membership_does_not_block_the_withdrawal() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        let client = room.client();
+        let own_state_key =
+            membership_state_key(client.user_id().unwrap(), client.device_id().unwrap());
+        let earlier_leave: Raw<ruma::events::AnySyncStateEvent> = Raw::new(&json!({
+            "type": CALL_MEMBER_EVENT_TYPE,
+            "state_key": own_state_key,
+            "content": {},
+            "event_id": "$earlier-leave",
+            "sender": client.user_id().unwrap(),
+            "origin_server_ts": 1,
+        }))
+        .unwrap()
+        .cast_unchecked();
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room.room_id()).add_state_event(earlier_leave),
+            )
+            .await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+        joining.await.unwrap().unwrap();
+
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 0);
+        assert_eq!(withdrawals(&memberships), 1, "{memberships:?}");
+    }
+
+    /// Hang up and dial again on the same handle while the first join's PUT
+    /// is still out: the first join must recognise the second as not its
+    /// own and ring nobody; the second rings once and joins.
+    #[async_test]
+    async fn test_a_redial_on_the_same_handle_rings_once() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let first = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+        let second = spawn_join(&session, ring());
+
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+
+        assert!(session.is_joined().await);
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 1, "only the redial rang");
+        assert_eq!(withdrawals(&memberships), 0, "the redial's membership stands");
+    }
+
+    /// Hang up and dial again on the same handle; the redial fails before it
+    /// publishes. The first join left its membership to the redial, so the
+    /// redial's clean-up must take it back.
+    #[async_test]
+    async fn test_a_redial_that_fails_before_publishing_withdraws_the_left_joins_membership() {
+        let server = MatrixMockServer::new().await;
+        let room = bare_room(&server, None).await;
+        // The redial's ring can't read the members (the first join doesn't
+        // ring, so it never reads them).
+        server
+            .mock_get_members()
+            .with_delay(Duration::from_millis(800))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "errcode": "M_FORBIDDEN",
+                "error": "no",
+            })))
+            .mount()
+            .await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let first = spawn_join(&session, JoinConfiguration::default());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        session.leave().await.unwrap();
+        let second = spawn_join(&session, ring());
+
+        first.await.unwrap().unwrap();
+        assert_matches::assert_matches!(second.await.unwrap(), Err(Error::MembersUnavailable));
+
+        wait_for_a_withdrawal(&server).await;
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(rings, 0);
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        assert!(!session.is_joined().await);
+    }
+
+    /// The apps cancel a join by dropping its future. Dropped during the
+    /// member read, it must not leave the session stuck in `Joining` (every
+    /// later join a silent no-op) nor ring anyone; the next join joins.
+    #[async_test]
+    async fn test_a_dropped_join_rings_nobody_and_the_next_join_joins() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, Some(LINGERING)).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        joining.abort();
+        assert!(joining.await.unwrap_err().is_cancelled());
+        eventually(|| async { matches!(*session.inner.state.lock().await, SessionState::Idle) })
+            .await;
+        assert_eq!(traffic(&server).await, (vec![], 0), "the dropped join sent nothing");
+
+        session.join(ring()).await.unwrap();
+
+        assert!(session.is_joined().await, "the second join really joined");
+        let (memberships, rings) = traffic(&server).await;
+        assert_eq!(memberships.len(), 1, "{memberships:?}");
+        assert_eq!(rings, 1, "only the second join rang");
+    }
+
+    /// A join retried the moment the previous one was dropped, with nothing
+    /// in between, joins: the drop puts the session back to `Idle` at once,
+    /// not in a task that may not have run yet.
+    #[async_test]
+    async fn test_a_join_retried_right_after_a_drop_joins() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, Some(LINGERING)).await;
+        mock_membership(&server, None).await;
+        mock_ring(&server, None).await;
+
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS);
+        let mut joining = Box::pin(session.join(ring()));
+        assert!(
+            tokio::time::timeout(ACT, joining.as_mut()).await.is_err(),
+            "the join is still reading the members"
+        );
+        // Dropped and retried with no await in between: a clean-up task that
+        // hasn't run yet can't be what puts the session back to `Idle`.
+        drop(joining);
+        session.join(ring()).await.unwrap();
+
+        assert!(session.is_joined().await, "the retry really joined");
+    }
+
+    /// Dropped while its membership PUT is out, a join takes the membership
+    /// back (no delayed leave is staged yet, so it would otherwise stand for
+    /// its whole expiry) and rings nobody.
+    #[async_test]
+    async fn test_a_join_dropped_during_the_membership_put_withdraws_it() {
+        let server = MatrixMockServer::new().await;
+        let room = room_with_bob(&server, None).await;
+        mock_membership(&server, Some(LINGERING)).await;
+        mock_ring(&server, None).await;
+
+        let session = Arc::new(room.matrix_rtc_session().unwrap().with_join_bounds(ROOMY_BOUNDS));
+        let joining = spawn_join(&session, ring());
+        matrix_sdk_common::sleep::sleep(ACT).await;
+        joining.abort();
+        let _ = joining.await;
+
+        wait_for_a_withdrawal(&server).await;
+        let (memberships, _) = traffic(&server).await;
+        assert_eq!(memberships.len(), 2, "{memberships:?}");
+        assert!(is_withdrawal(&memberships[1]), "{memberships:?}");
+        // Past the PUT's answer: a join that outlived its drop would ring now.
+        matrix_sdk_common::sleep::sleep(LINGERING).await;
+        assert_eq!(traffic(&server).await.1, 0);
+        assert!(!session.is_joined().await);
+    }
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 mod reconciliation_tests {
     //! Brief 0067 (ADR-0079 D5): the reconciliation paths the first audit
@@ -2917,7 +5645,7 @@ mod reconciliation_tests {
     /// `parse_membership` requires; ruma's factory default omits it.
     fn bob_membership(
         f: &EventFactory,
-        event_id: &ruma::EventId,
+        event_id: &EventId,
     ) -> matrix_sdk_test::event_factory::EventBuilder<
         ruma::events::call::member::CallMemberEventContent,
     > {
@@ -3881,6 +6609,192 @@ mod reconciliation_tests {
             &delay_id_before,
         );
         assert_eq!(cancels_after, cancels_before + 1, "the stale delayed leave was cancelled");
+    }
+    /// The first key round runs after the ring: by then the others' phones
+    /// rang. A round that fails as a whole (here: one-time keys can't be
+    /// claimed) must not fail the join after that, and the peers it missed
+    /// stay owed, so the owed-key retry tries again in a quiet room.
+    #[async_test]
+    async fn test_a_failed_first_key_round_keeps_the_join_and_leaves_the_peers_owed() {
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let alice = server
+            .client_builder_for_crypto_end_to_end(
+                ruma::user_id!("@alice:localhost"),
+                ruma::device_id!("ALICE"),
+            )
+            .build()
+            .await;
+        let bob = server
+            .client_builder_for_crypto_end_to_end(
+                ruma::user_id!("@bob:localhost"),
+                ruma::device_id!("BOB"),
+            )
+            .build()
+            .await;
+        server.exchange_e2ee_identities(&alice, &bob).await;
+
+        // These clients carry their own access tokens, which the prebuilt
+        // endpoint mocks don't accept: plain matchers instead.
+        mock_transports(&server).await;
+        let _delayed = mock_delayed_leave(&server, "delay-1").await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/m.room.encryption/?$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "errcode": "M_NOT_FOUND",
+                "error": "no encryption",
+            })))
+            .mount(server.server())
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$membership" })),
+            )
+            .mount(server.server())
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/sendToDevice/.*"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/.*/keys/claim"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "errcode": "M_UNKNOWN",
+                "error": "no",
+            })))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(server.server())
+            .await;
+
+        let f = EventFactory::new();
+        let room = server
+            .sync_room(
+                &alice,
+                JoinedRoomBuilder::new(room())
+                    .add_state_event(bob_membership(&f, event_id!("$bob-1")))
+                    .add_state_event(bob_joined(&f)),
+            )
+            .await;
+
+        let session = room.matrix_rtc_session().unwrap();
+        session.join(JoinConfiguration::default()).await.unwrap();
+
+        assert!(session.is_joined().await);
+        assert!(unshared(&session).contains("@bob:localhost:BOB"), "bob is owed the key");
+
+        // The retry, with claiming working again, reaches him.
+        session.synchronise_memberships().await.unwrap();
+        assert!(unshared(&session).is_empty(), "the retry reached bob");
+    }
+
+    /// A hang-up while the first key round is out (here: claiming Bob's
+    /// one-time key is slow) stops the round: no key goes out for a call we
+    /// are no longer in.
+    #[async_test]
+    async fn test_a_leave_during_the_first_key_round_sends_nothing_after_it() {
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let alice = server
+            .client_builder_for_crypto_end_to_end(
+                ruma::user_id!("@alice:localhost"),
+                ruma::device_id!("ALICE"),
+            )
+            .build()
+            .await;
+        let bob = server
+            .client_builder_for_crypto_end_to_end(
+                ruma::user_id!("@bob:localhost"),
+                ruma::device_id!("BOB"),
+            )
+            .build()
+            .await;
+        server.exchange_e2ee_identities(&alice, &bob).await;
+
+        mock_transports(&server).await;
+        let _delayed = mock_delayed_leave(&server, "delay-1").await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/unstable/org.matrix.msc4140/delayed_events/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/m.room.encryption/?$"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "errcode": "M_NOT_FOUND",
+                "error": "no encryption",
+            })))
+            .mount(server.server())
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$membership" })),
+            )
+            .mount(server.server())
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/sendToDevice/.*"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+        // Bob's one-time key, taken from the preset now and handed out by a
+        // claim that answers only after the hang-up: with it, the round
+        // would go on to send him the key.
+        let bob_key = {
+            use ruma::api::client::keys::claim_keys;
+            let request = claim_keys::v3::Request::new(BTreeMap::from([(
+                ruma::user_id!("@bob:localhost").to_owned(),
+                BTreeMap::from([(
+                    ruma::device_id!("BOB").to_owned(),
+                    ruma::OneTimeKeyAlgorithm::SignedCurve25519,
+                )]),
+            )]));
+            alice.send(request).await.unwrap().one_time_keys
+        };
+        assert!(!bob_key.is_empty(), "the preset holds a one-time key for bob");
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/_matrix/client/.*/keys/claim"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(800))
+                    .set_body_json(json!({ "one_time_keys": bob_key, "failures": {} })),
+            )
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+
+        let f = EventFactory::new();
+        let room = server
+            .sync_room(
+                &alice,
+                JoinedRoomBuilder::new(room())
+                    .add_state_event(bob_membership(&f, event_id!("$bob-1")))
+                    .add_state_event(bob_joined(&f)),
+            )
+            .await;
+
+        let bounds = JoinBounds { first_round: Duration::from_millis(200), ..Default::default() };
+        let session = room.matrix_rtc_session().unwrap().with_join_bounds(bounds);
+        session.join(JoinConfiguration::default()).await.unwrap();
+        session.leave().await.unwrap();
+        let requests_at_leave = server.server().received_requests().await.unwrap().len();
+
+        // Past the claim's answer and whatever the round would send next.
+        matrix_sdk_common::sleep::sleep(Duration::from_millis(1500)).await;
+        let requests = server.server().received_requests().await.unwrap();
+        let claims = requests[..requests_at_leave]
+            .iter()
+            .filter(|request| request.url.path().ends_with("/keys/claim"))
+            .count();
+        assert_eq!(claims, 2, "ours above, and the round's: out when the call was left");
+        let after: Vec<String> = requests[requests_at_leave..]
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.url.path()))
+            .collect();
+        assert!(after.is_empty(), "sent after the leave: {after:?}");
     }
 }
 

@@ -15,16 +15,19 @@
 
 // Modified by the Spiral authors, 2026: receive_all_members keeps a member that
 // a sync updated while the /members request was in flight, and a member list
-// only takes a call member out of the call.
+// only takes a call member out of the call; set_silent_event_types; the active
+// service members count is recomputed after each sync;
+// set_latest_event_state_types, set_latest_event_message_types.
 
-#[cfg(feature = "e2e-encryption")]
-use std::sync::Arc;
 #[cfg(all(feature = "e2e-encryption", feature = "unstable-msc4354"))]
 use std::sync::Mutex as StdMutex;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     ops::Deref,
+    // SPIRAL: for every feature (`latest_event_state_types`); upstream imports
+    // it with `e2e-encryption` only.
+    sync::Arc,
 };
 
 use eyeball::{SharedObservable, Subscriber};
@@ -58,6 +61,7 @@ use ruma::{
     },
     profile::UserProfileUpdate,
     push::Ruleset,
+    serde::Raw,
 };
 use tokio::sync::{Mutex, MutexGuard, broadcast};
 #[cfg(feature = "e2e-encryption")]
@@ -292,6 +296,9 @@ impl BaseClient {
             dm_room_definition: self.dm_room_definition.clone(),
         };
 
+        copy.set_silent_event_types(self.silent_event_types());
+        copy.set_latest_event_state_types(self.latest_event_state_types().to_vec()); // SPIRAL
+        copy.set_latest_event_message_types(self.latest_event_message_types().to_vec()); // SPIRAL
         copy.state_store.derive_from_other(&self.state_store).await?;
 
         Ok(copy)
@@ -321,7 +328,91 @@ impl BaseClient {
         _handle_verification_events: bool,
     ) -> Result<Self> {
         let config = StoreConfig::new(cross_process_store_config).state_store(MemoryStore::new());
-        Ok(Self::new(config, ThreadingSupport::Disabled, DmRoomDefinition::default()))
+        let copy = Self::new(config, ThreadingSupport::Disabled, DmRoomDefinition::default());
+        copy.set_silent_event_types(self.silent_event_types());
+        copy.set_latest_event_state_types(self.latest_event_state_types().to_vec()); // SPIRAL
+        copy.set_latest_event_message_types(self.latest_event_message_types().to_vec()); // SPIRAL
+        Ok(copy)
+    }
+
+    /// Set the event types that never notify: wherever the SDK computes push
+    /// actions (sync, decryption, back-pagination, the notification client),
+    /// an event of one of these types gets none, whatever push rule matches
+    /// it. It then counts as neither a notification nor a mention, and never
+    /// becomes a notification.
+    ///
+    /// Compared exactly with the event's `type`, after decryption, for
+    /// message-like and state events alike. It doesn't change how an event
+    /// is stored, shown in a timeline or counted as unread. Set it before the
+    /// first sync: push actions already computed are kept. Empty by default,
+    /// which keeps the behaviour of the spec.
+    pub fn set_silent_event_types(&self, event_types: Vec<String>) {
+        self.state_store.silent_event_types.set(event_types);
+    }
+
+    /// The event types that never notify, see
+    /// [`Self::set_silent_event_types`].
+    pub fn silent_event_types(&self) -> Vec<String> {
+        self.state_store.silent_event_types.get().to_vec()
+    }
+
+    /// Whether `event` is of one of the event types that never notify, see
+    /// [`Self::set_silent_event_types`].
+    pub fn is_silent_event<T>(&self, event: &Raw<T>) -> bool {
+        self.state_store.silent_event_types.silences(event)
+    }
+
+    /// SPIRAL: set the state event types taken as a room's latest event, on
+    /// top of the membership changes and live location sharing the SDK takes:
+    /// an event of one of these types is suitable when it is not redacted, its
+    /// state key is its sender, and the sender is a user of this client's own
+    /// server whose localpart starts with one of the rule's prefixes (see
+    /// [`LatestEventStateType`]).
+    ///
+    /// Set it before the first sync: latest events already computed are kept
+    /// until the room's next change. Empty by default, which keeps the
+    /// upstream behaviour.
+    ///
+    /// [`LatestEventStateType`]: crate::latest_event_state_types::LatestEventStateType
+    pub fn set_latest_event_state_types(
+        &self,
+        state_types: Vec<crate::latest_event_state_types::LatestEventStateType>,
+    ) {
+        self.state_store.latest_event_state_types.set(state_types);
+    }
+
+    /// SPIRAL: the state event types taken as a room's latest event, see
+    /// [`Self::set_latest_event_state_types`].
+    pub fn latest_event_state_types(
+        &self,
+    ) -> Arc<[crate::latest_event_state_types::LatestEventStateType]> {
+        self.state_store.latest_event_state_types.get()
+    }
+
+    /// SPIRAL: set the message-like event types of the client's own taken as
+    /// a room's latest event, on top of the messages, polls, stickers and
+    /// calls the SDK takes: an event of one of these types is suitable when it
+    /// is not redacted and the rule's test takes it (see
+    /// [`LatestEventMessageType`]).
+    ///
+    /// Set it before the first sync: latest events already computed are kept
+    /// until the room's next change. Empty by default, which keeps the
+    /// upstream behaviour.
+    ///
+    /// [`LatestEventMessageType`]: crate::latest_event_state_types::LatestEventMessageType
+    pub fn set_latest_event_message_types(
+        &self,
+        message_types: Vec<crate::latest_event_state_types::LatestEventMessageType>,
+    ) {
+        self.state_store.latest_event_message_types.set(message_types);
+    }
+
+    /// SPIRAL: the message-like event types taken as a room's latest event,
+    /// see [`Self::set_latest_event_message_types`].
+    pub fn latest_event_message_types(
+        &self,
+    ) -> Arc<[crate::latest_event_state_types::LatestEventMessageType]> {
+        self.state_store.latest_event_message_types.get()
     }
 
     /// Get the session meta information.
@@ -871,8 +962,15 @@ impl BaseClient {
         let mut context = Context::default();
 
         // Now that all the rooms information have been saved, update the
-        // display name of the updated rooms (which relies on information stored
-        // in the database).
+        // active service members count and the display name of the updated
+        // rooms (which rely on information stored in the database).
+        processors::room::service_members::update_for_rooms(
+            &mut context,
+            &room_updates,
+            &self.state_store,
+        )
+        .await;
+
         processors::room::display_name::update_for_rooms(
             &mut context,
             &room_updates,
@@ -880,7 +978,8 @@ impl BaseClient {
         )
         .await;
 
-        // Save the new display name updates if any.
+        // Save the new active service members count and display name updates
+        // if any.
         processors::changes::save_only(context, &self.state_store, &state_store_guard).await?;
 
         for (room_id, member_ids) in updated_members_in_room {
@@ -1516,6 +1615,64 @@ mod tests {
     };
     #[cfg(feature = "unstable-msc4426")]
     use crate::{RoomMemberships, store::StateChanges};
+
+    #[async_test]
+    async fn test_in_memory_clone_keeps_the_latest_event_state_types() {
+        let client = logged_in_base_client(None).await;
+        let state_types = vec![crate::latest_event_state_types::LatestEventStateType {
+            event_type: "org.example.status".to_owned(),
+            sender_localpart_prefixes: vec!["bot-".to_owned()],
+            accepts: Some(std::sync::Arc::new(|_, _| true)),
+        }];
+        client.set_latest_event_state_types(state_types.clone());
+
+        let copy = client
+            .clone_with_in_memory_state_store(CrossProcessLockConfig::SingleProcess, false)
+            .await
+            .unwrap();
+
+        let kept = copy.latest_event_state_types();
+        assert_eq!(format!("{kept:?}"), format!("{state_types:?}"));
+        assert!(std::sync::Arc::ptr_eq(
+            kept[0].accepts.as_ref().unwrap(),
+            state_types[0].accepts.as_ref().unwrap()
+        ));
+    }
+
+    #[async_test]
+    async fn test_in_memory_clone_keeps_the_latest_event_message_types() {
+        let client = logged_in_base_client(None).await;
+        let message_types = vec![crate::latest_event_state_types::LatestEventMessageType {
+            event_type: "org.example.move".to_owned(),
+            accepts: Some(std::sync::Arc::new(|_, _| true)),
+        }];
+        client.set_latest_event_message_types(message_types.clone());
+
+        let copy = client
+            .clone_with_in_memory_state_store(CrossProcessLockConfig::SingleProcess, false)
+            .await
+            .unwrap();
+
+        let kept = copy.latest_event_message_types();
+        assert_eq!(format!("{kept:?}"), format!("{message_types:?}"));
+        assert!(std::sync::Arc::ptr_eq(
+            kept[0].accepts.as_ref().unwrap(),
+            message_types[0].accepts.as_ref().unwrap()
+        ));
+    }
+
+    #[async_test]
+    async fn test_in_memory_clone_keeps_the_silent_event_types() {
+        let client = logged_in_base_client(None).await;
+        client.set_silent_event_types(vec!["org.example.marker".to_owned()]);
+
+        let copy = client
+            .clone_with_in_memory_state_store(CrossProcessLockConfig::SingleProcess, false)
+            .await
+            .unwrap();
+
+        assert_eq!(copy.silent_event_types(), vec!["org.example.marker".to_owned()]);
+    }
 
     #[test]
     fn test_requested_required_states() {

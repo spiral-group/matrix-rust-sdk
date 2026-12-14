@@ -1169,28 +1169,41 @@ impl InteractivePostContent {
     /// Read a post out of a custom message's data.
     ///
     /// `None` when the claim is incomplete — no app, no digest, or nowhere to
-    /// fetch from. Refusing here keeps every client from having to decide
-    /// separately what half a post means.
-    fn from_message(body: &str, data: &serde_json::Map<String, serde_json::Value>) -> Option<Self> {
+    /// fetch from, each blank counting as missing. Refusing here keeps every
+    /// client from having to decide separately what half a post means; the
+    /// rule is `spiral_app_artifact::claims_a_post`, the one the crate's raw
+    /// `is_post` keeps too.
+    pub(crate) fn from_message(
+        body: &str,
+        data: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<Self> {
+        fn filled(text: Option<&str>) -> Option<&str> {
+            text.filter(|value| !spiral_app_artifact::is_blank(value))
+        }
         let text = |key: &str| data.get(key).and_then(|value| value.as_str());
         let non_empty = |key: &str| text(key).filter(|value| !value.is_empty());
+        let file_url =
+            data.get("file").and_then(|file| file.get("url")).and_then(|url| url.as_str());
 
-        let app_id = non_empty("app_id")?.to_owned();
-        let sha256 = non_empty("sha256")?.to_owned();
-
-        let url = non_empty("url").map(ToOwned::to_owned);
-        let file_json = data
-            .get("file")
-            .filter(|file| file.get("url").and_then(|url| url.as_str()).is_some())
-            .and_then(|file| serde_json::to_string(file).ok());
-
-        if url.is_none() && file_json.is_none() {
+        if !spiral_app_artifact::claims_a_post(
+            text("app_id"),
+            text("sha256"),
+            text("url"),
+            file_url,
+        ) {
             return None;
         }
+        let app_id = text("app_id")?.to_owned();
+        let sha256 = text("sha256")?.to_owned();
+        let url = filled(text("url")).map(ToOwned::to_owned);
+        let file_json = data
+            .get("file")
+            .filter(|_| filled(file_url).is_some())
+            .and_then(|file| serde_json::to_string(file).ok());
 
         Some(Self {
             body: body.to_owned(),
-            title: non_empty("title").unwrap_or(body).to_owned(),
+            title: filled(text("title")).unwrap_or(body).to_owned(),
             app_id,
             runtime: non_empty("runtime").unwrap_or("1").to_owned(),
             aspect: non_empty("aspect").unwrap_or("1:1").to_owned(),
@@ -2365,6 +2378,58 @@ mod interactive_post_tests {
         };
         assert!(content.url.is_none());
         assert!(content.file_json.expect("file").contains("mxc://spiral.md/enc"));
+    }
+
+    /// A claim the raw reader refuses is refused here too: each field
+    /// blank (`spiral_app_artifact::is_blank`) counts as missing.
+    #[test]
+    fn a_blank_claim_stays_an_ordinary_message() {
+        for data in [
+            json!({ "app_id": " ", "sha256": "abc", "url": "mxc://spiral.md/xyz" }),
+            json!({ "app_id": "\u{3000}", "sha256": "abc", "url": "mxc://spiral.md/xyz" }),
+            json!({ "app_id": "poll", "sha256": "\u{a0}", "url": "mxc://spiral.md/xyz" }),
+            json!({ "app_id": "poll", "sha256": "abc", "url": "\u{85}" }),
+            json!({ "app_id": "poll", "sha256": "abc", "file": { "url": " " } }),
+            json!({ "app_id": "poll", "sha256": "abc", "file": { "url": "" } }),
+        ] {
+            let message: MessageType = custom(data.clone()).try_into().expect("converts");
+            assert!(matches!(message, MessageType::Other { .. }), "{data}");
+        }
+    }
+
+    #[test]
+    fn a_blank_url_beside_a_file_is_a_post_fetched_from_the_file() {
+        let message: MessageType = custom(json!({
+            "app_id": "poll",
+            "sha256": "abc",
+            "url": " ",
+            "file": { "url": "mxc://spiral.md/enc" }
+        }))
+        .try_into()
+        .expect("converts");
+
+        let MessageType::InteractivePost { content } = message else {
+            panic!("a post arrived as something else");
+        };
+        assert_eq!(content.url, None);
+        assert!(content.file_json.expect("file").contains("mxc://spiral.md/enc"));
+    }
+
+    #[test]
+    fn a_blank_title_falls_back_to_the_body() {
+        let message: MessageType = custom(json!({
+            "app_id": "poll",
+            "sha256": "abc",
+            "url": "mxc://spiral.md/xyz",
+            "title": " \u{3000}"
+        }))
+        .try_into()
+        .expect("converts");
+
+        let MessageType::InteractivePost { content } = message else {
+            panic!("a post arrived as something else");
+        };
+        assert_eq!(content.title, "Where to?");
     }
 
     #[test]

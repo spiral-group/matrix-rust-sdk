@@ -296,7 +296,26 @@ impl MatrixRtcSession {
     ///
     /// Calling this twice is a no-op, so a retry cannot produce a duplicate
     /// membership.
-    pub async fn join(&self, configuration: MatrixRtcJoinConfiguration) -> Result<(), ClientError> {
+    ///
+    /// The SDK bounds the join itself: a ring's member read at 10 s, the
+    /// start of the ring at 20 s from the join's start, the ring request at
+    /// 8 s, and the waits for the delayed leave's staging (4 s) and the
+    /// first key round (3 s), which carry on in the background. A failed join
+    /// answers within 33 s (25 s when it failed before ringing), a
+    /// successful one within 35 s. Nothing is published or rung after it
+    /// has answered, after a [`Self::leave`] while it joined, or after this
+    /// future was cancelled; what it may have published is withdrawn. A
+    /// caller that keeps its own bound around this call should only use one
+    /// longer than these (40 s), as an outer ceiling.
+    ///
+    /// When a join cancelled after it joined left its call for this one to
+    /// take out, that call's `Ended` arrives while this call runs, before
+    /// any update of the new call: don't end the new call on an `Ended`
+    /// that arrives during or right after `join()`.
+    pub async fn join(
+        &self,
+        configuration: MatrixRtcJoinConfiguration,
+    ) -> Result<(), MatrixRtcJoinError> {
         Ok(self.inner.join(configuration.into()).await?)
     }
 
@@ -405,10 +424,68 @@ fn convert_update(
     })
 }
 
+/// Why [`MatrixRtcSession::join`] failed.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum MatrixRtcJoinError {
+    /// A ring could not read the room's members to name whom it is for (the
+    /// list failed or didn't come within 10 s). Nothing was sent.
+    #[error("the room's members could not be read to ring them")]
+    MembersUnavailable,
+
+    /// The join didn't start its ring (or, without one, publish its
+    /// membership) within 20 s. It rang nobody, and a membership it may
+    /// have published is withdrawn.
+    #[error("joining the call timed out")]
+    TimedOut,
+
+    /// Any other failure, with the same withdrawal. A ring request that
+    /// failed or didn't answer within its 8 s is one of these: it may have
+    /// rung.
+    #[error(transparent)]
+    Client { source: ClientError },
+}
+
+impl From<matrixrtc::Error> for MatrixRtcJoinError {
+    fn from(error: matrixrtc::Error) -> Self {
+        match error {
+            matrixrtc::Error::MembersUnavailable => Self::MembersUnavailable,
+            matrixrtc::Error::JoinTimedOut => Self::TimedOut,
+            error => Self::Client { source: error.into() },
+        }
+    }
+}
+
 impl From<matrixrtc::Error> for ClientError {
     fn from(error: matrixrtc::Error) -> Self {
         // The MatrixRTC errors are already redacted: the transport variant
         // carries a status, never request material.
         ClientError::from_err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::matrixrtc;
+
+    use super::MatrixRtcJoinError;
+
+    #[test]
+    fn test_join_errors_keep_the_two_bounds_apart() {
+        assert!(matches!(
+            MatrixRtcJoinError::from(matrixrtc::Error::MembersUnavailable),
+            MatrixRtcJoinError::MembersUnavailable
+        ));
+        assert!(matches!(
+            MatrixRtcJoinError::from(matrixrtc::Error::JoinTimedOut),
+            MatrixRtcJoinError::TimedOut
+        ));
+        assert!(matches!(
+            MatrixRtcJoinError::from(matrixrtc::Error::RingUnconfirmed),
+            MatrixRtcJoinError::Client { .. }
+        ));
+        assert!(matches!(
+            MatrixRtcJoinError::from(matrixrtc::Error::NotJoined),
+            MatrixRtcJoinError::Client { .. }
+        ));
     }
 }

@@ -1,0 +1,48 @@
+# Spiral: not a crate of the upstream project.
+
+[package]
+name = "spiral-platform"
+description = "The rules of Spiral's platform sync and of its stores, as pure state machines"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+# `raw_value`: an event's content is kept as text until its type says how
+# much of it to read, so content others write is skipped at any depth.
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror.workspace = true
+# The arm form counts an instruction's characters as a person does.
+unicode-segmentation.workspace = true
+
+# The transport and the driver: the app's HTTP client and its runtime.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+eyeball.workspace = true
+futures-util.workspace = true
+# Only to know the connection-closed errors of the client's stack.
+hyper = { version = "1.11.0", default-features = false }
+reqwest.workspace = true
+# Only to know the TLS errors of the client's stack.
+rustls = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sha2.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+rcgen = { workspace = true, features = ["crypto", "aws_lc_rs", "pem"] }
+reqwest = { workspace = true, features = ["rustls", "http2"] }
+rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_lc_rs"] }
+tracing-subscriber.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true
