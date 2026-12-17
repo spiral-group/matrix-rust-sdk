@@ -22,9 +22,10 @@
 //!
 //! * READING goes through ruma's `CallMemberEventContent` — the official
 //!   MSC3401 model, which knows both the legacy `memberships` array and the
-//!   one-event-per-device session shape, and which already drops expired
-//!   memberships. A hand-rolled parser here was a second, divergent source of
-//!   truth for "who is in the call".
+//!   one-event-per-device session shape. Which memberships still count is
+//!   `matrix_sdk_base::call_membership_lifetime`'s, the one rule the room's
+//!   call state reads too. A hand-rolled parser here was a second, divergent
+//!   source of truth for "who is in the call".
 //! * WRITING stays hand-serialised, because interoperability is defined by the
 //!   bytes on the wire: ruma's serialisation omits `membershipID` and
 //!   `m.call.intent`, both of which Element Call reads. The pin test in this
@@ -36,6 +37,9 @@
 
 use std::time::Duration;
 
+use matrix_sdk_base::call_membership_lifetime::{
+    MAX_CALL_MEMBERSHIP_LIFETIME, anchor_on_server_time, live_call_memberships,
+};
 use ruma::{
     DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, UInt, UserId,
     events::{call::member::CallMemberEventContent, rtc::notification::CallIntent},
@@ -184,7 +188,8 @@ impl RtcMembershipContent {
             scope: ROOM_SCOPE.to_owned(),
             device_id: device_id.to_owned(),
             membership_id: membership_id(user_id, device_id),
-            expires: duration_to_millis(expires),
+            // Peers count no membership longer than the cap.
+            expires: duration_to_millis(expires.min(MAX_CALL_MEMBERSHIP_LIFETIME)),
             focus_active,
             foci_preferred,
             created_ts,
@@ -231,8 +236,8 @@ pub struct RtcMembership {
     /// The language this participant published under
     /// [`MEMBERSHIP_LANGUAGE_FIELD`], exactly as published.
     ///
-    /// `None` when the key is absent, empty or not a string. Any other string
-    /// is passed through unvalidated: whether it names a language the
+    /// `None` when the key is absent or its value isn't shaped as a language
+    /// code ([`is_language_code`]). Whether a code names a language the
     /// application knows is the application's call.
     pub language: Option<String>,
 }
@@ -249,10 +254,12 @@ impl RtcMembership {
 ///
 /// Reading is delegated to ruma's `CallMemberEventContent`: it models both
 /// MSC3401 shapes (the legacy `memberships` array and the one-per-device
-/// session content), and `active_memberships` already drops the expired ones
-/// against `created_ts` — or `origin_server_ts` as the fallback the MSC
-/// prescribes. Hand-rolling that parse meant carrying a second, divergent
-/// definition of "who is in the call" next to the one `matrix-sdk-base` uses.
+/// session content). Which of them still count is
+/// [`live_call_memberships`]'s: from `created_ts`, but no later than
+/// `origin_server_ts` (also the fallback the MSC prescribes), and for at most
+/// the capped lifetime, whatever the sender wrote. Hand-rolling that parse
+/// meant carrying a second, divergent definition of "who is in the call" next
+/// to the one `matrix-sdk-base` uses.
 ///
 /// Writing stays ours ([`RtcMembershipContent`]): ruma's serialisation drops
 /// `membershipID` and `m.call.intent`, which Element Call reads.
@@ -270,15 +277,56 @@ pub fn parse_membership(
     origin_server_ts: MilliSecondsSinceUnixEpoch,
     content: &serde_json::value::RawValue,
 ) -> Vec<RtcMembership> {
-    let Ok(typed) = serde_json::from_str::<CallMemberEventContent>(content.get()) else {
+    parse(state_key, sender, origin_server_ts, content, Lifetime::Counted)
+}
+
+/// [`parse_membership`] for this device's own state key: whether our
+/// membership is still in the room is whether it is there, not how long it
+/// has counted. Its start is the server's time, but its age would be read
+/// against this device's clock, and on a device hours ahead our own fresh
+/// membership would read as over the moment it synced back, and be
+/// republished again and again.
+pub fn parse_own_membership(
+    state_key: &str,
+    sender: &UserId,
+    origin_server_ts: MilliSecondsSinceUnixEpoch,
+    content: &serde_json::value::RawValue,
+) -> Vec<RtcMembership> {
+    parse(state_key, sender, origin_server_ts, content, Lifetime::Ignored)
+}
+
+/// Whether a reading drops the memberships past their lifetime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lifetime {
+    Counted,
+    Ignored,
+}
+
+fn parse(
+    state_key: &str,
+    sender: &UserId,
+    origin_server_ts: MilliSecondsSinceUnixEpoch,
+    content: &serde_json::value::RawValue,
+    lifetime: Lifetime,
+) -> Vec<RtcMembership> {
+    let Ok(mut typed) = serde_json::from_str::<CallMemberEventContent>(content.get()) else {
         return Vec::new();
     };
+    // A membership starts no later than the server took it: a sender whose
+    // clock runs fast is in the call, and one who writes a start years ahead
+    // is out four hours after the server took it.
+    anchor_on_server_time(&mut typed, origin_server_ts);
 
     // One event carries one device's membership, so one language.
     let language = published_language(content);
 
-    typed
-        .active_memberships(Some(origin_server_ts))
+    let memberships = match lifetime {
+        Lifetime::Counted => {
+            live_call_memberships(&typed, Some(origin_server_ts), MilliSecondsSinceUnixEpoch::now())
+        }
+        Lifetime::Ignored => typed.memberships(),
+    };
+    memberships
         .into_iter()
         .filter(|membership| membership.is_room_call())
         .filter_map(|membership| {
@@ -305,10 +353,11 @@ pub fn parse_membership(
 /// Read the participant's language ([`MEMBERSHIP_LANGUAGE_FIELD`]) from the
 /// raw content of a membership event.
 ///
-/// Lenient by design: a missing key, `null`, an empty string or a value of
-/// another JSON type all read as "no published language" rather than failing
-/// the membership, so a malformed language can never take somebody out of the
-/// call. A string is returned verbatim.
+/// Lenient by design: a missing key, `null`, a value of another JSON type or a
+/// string that isn't shaped as a language code ([`is_language_code`]) all read
+/// as "no published language" rather than failing the membership, so a
+/// malformed language can never take somebody out of the call. A code is
+/// returned verbatim.
 ///
 /// This does NOT check who sent the content. Callers must only apply it to
 /// content whose sender owns the state key, as [`parse_membership`] does.
@@ -321,9 +370,20 @@ pub fn published_language(content: &serde_json::value::RawValue) -> Option<Strin
 
     let extension = serde_json::from_str::<LanguageExtension>(content.get()).ok()?;
     match extension.language? {
-        serde_json::Value::String(language) if !language.is_empty() => Some(language),
+        serde_json::Value::String(language) if is_language_code(&language) => Some(language),
         _ => None,
     }
+}
+
+/// Whether `language` is shaped as a language code: 1 to 35 ASCII letters,
+/// digits and `-` (RFC 5646 asks an application to take tags of 35).
+///
+/// Membership state is any member's word, in the clear. This keeps a text of
+/// any length, or one that reads as an instruction, out of what an application
+/// does with the language.
+pub(super) fn is_language_code(language: &str) -> bool {
+    (1..=35).contains(&language.len())
+        && language.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 fn duration_to_millis(duration: Duration) -> UInt {
@@ -429,10 +489,11 @@ mod tests {
         );
     }
 
-    /// Expiry is ruma's job now, so pin the BEHAVIOUR rather than our old
-    /// arithmetic: a membership whose lifetime has elapsed must not be
-    /// returned, or a client that died without leaving would hold a place in
-    /// the call until somebody restarted the room.
+    /// Pin the BEHAVIOUR rather than the arithmetic: a membership whose
+    /// lifetime has elapsed must not be returned, or a client that died
+    /// without leaving would hold a place in the call until somebody
+    /// restarted the room. Nor one that claims years: it counts for the four
+    /// hours the apps write, and no longer.
     #[test]
     fn expired_memberships_are_not_returned() {
         fn membership_with(
@@ -467,6 +528,60 @@ mod tests {
         assert!(membership_with(1_000, long_ago).is_empty());
         // Created a minute ago with the default four-hour lifetime: live.
         assert_eq!(membership_with(14_400_000, long_ago).len(), 1);
+
+        const TEN_YEARS: u64 = 10 * 365 * 24 * 3_600_000;
+        let hours_ago =
+            |hours: u64| MilliSecondsSinceUnixEpoch(UInt::new_saturating(now - hours * 3_600_000));
+        // Claiming ten years, created three hours ago: within the cap, live.
+        assert_eq!(membership_with(TEN_YEARS, hours_ago(3)).len(), 1);
+        // Claiming ten years, created five hours ago: past the cap, gone.
+        assert!(membership_with(TEN_YEARS, hours_ago(5)).is_empty());
+    }
+
+    /// A sender whose clock runs fast is in the call from the moment the
+    /// server took the event.
+    #[test]
+    fn a_start_ahead_of_the_server_counts_from_the_server() {
+        let now: u64 = MilliSecondsSinceUnixEpoch::now().get().into();
+        let server_time = MilliSecondsSinceUnixEpoch(UInt::new_saturating(now));
+        let content = serde_json::value::to_raw_value(&json!({
+            "application": "m.call",
+            "call_id": "",
+            "scope": "m.room",
+            "device_id": "DEVICEID",
+            "membershipID": "@alice:example.org:DEVICEID",
+            "expires": 14_400_000,
+            "created_ts": now + 7 * 60_000,
+            "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+            "foci_preferred": [],
+        }))
+        .unwrap();
+
+        let memberships = parse_membership(
+            "_@alice:example.org_DEVICEID_m.call",
+            user_id!("@alice:example.org"),
+            server_time,
+            &content,
+        );
+        assert_eq!(memberships.len(), 1);
+        assert_eq!(memberships[0].created_ts, server_time);
+    }
+
+    /// The four hours the apps write are as long as any reader counts a
+    /// membership, and no membership is written longer.
+    #[test]
+    fn the_default_expiry_is_the_cap_and_none_is_written_longer() {
+        assert_eq!(DEFAULT_MEMBERSHIP_EXPIRY, MAX_CALL_MEMBERSHIP_LIFETIME);
+        let content = RtcMembershipContent::new(
+            user_id!("@alice:example.org"),
+            device_id!("DEVICEID"),
+            ActiveFocus::oldest_membership(),
+            Vec::new(),
+            Duration::from_secs(10 * 365 * 24 * 60 * 60),
+            None,
+            None,
+        );
+        assert_eq!(u64::from(content.expires), 14_400_000);
     }
 
     fn membership_with_language(language: serde_json::Value) -> Box<serde_json::value::RawValue> {
@@ -563,12 +678,24 @@ mod tests {
     /// code reaches the application as written, and deciding that it means
     /// "no language" is the application's job.
     #[test]
-    fn an_unknown_language_string_is_passed_through_unvalidated() {
-        let content = membership_with_language(json!("not a language ✓"));
+    fn an_unknown_language_code_is_passed_through() {
+        for code in ["xx", "x-klingon", "sl-rozaj-biske-1994", &"a".repeat(35)] {
+            let memberships = alices_memberships(&membership_with_language(json!(code)));
 
-        let memberships = alices_memberships(&content);
+            assert_eq!(memberships[0].language.as_deref(), Some(code));
+        }
+    }
 
-        assert_eq!(memberships[0].language.as_deref(), Some("not a language ✓"));
+    /// A string no language code looks like is no language: it is any
+    /// member's word, and must not travel on as one. The membership stays.
+    #[test]
+    fn a_string_that_is_no_language_code_reads_as_none() {
+        for text in ["not a language ✓", "uk\n", "uk_UA", " uk", "укр", &"a".repeat(36)] {
+            let memberships = alices_memberships(&membership_with_language(json!(text)));
+
+            assert_eq!(memberships.len(), 1, "{text:?} must not drop the membership");
+            assert_eq!(memberships[0].language, None, "{text:?} is no language");
+        }
     }
 
     /// A value that is not a string, or an empty one, is no language — and it

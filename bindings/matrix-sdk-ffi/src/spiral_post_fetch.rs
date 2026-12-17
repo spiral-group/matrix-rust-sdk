@@ -34,10 +34,10 @@ use std::{io::Read, sync::Arc, time::Duration};
 
 use futures_util::{Stream, StreamExt};
 use matrix_sdk::{
-    Client as MatrixClient, Room as SdkRoom, reqwest,
+    Client as MatrixClient, Room as SdkRoom, RoomState, reqwest,
     room::{IncludeRelations, RelationsOptions},
     ruma::{
-        EventId, MxcUri, UInt,
+        EventId, MxcUri, RoomId, UInt,
         api::{
             Direction, Metadata, OutgoingRequestExt, auth_scheme::SendAccessToken,
             client::authenticated_media,
@@ -52,10 +52,18 @@ use matrix_sdk_base::crypto::AttachmentDecryptor;
 use spiral_app_artifact::{
     LIVE_POST_MAX_PAGES, LIVE_POST_PAGE_SIZE, LivePost, LivePostRead, LivePostReadError,
 };
+use spiral_app_state::{PostOpening, RoomEncryption};
 
 use crate::{
-    client::Client, room::Room, ruma::MediaSource,
-    spiral_app_state::spiral_post_artifact_max_bytes, spiral_post::SpiralLivePostMarker,
+    client::Client,
+    room::Room,
+    ruma::MediaSource,
+    spiral_app_state::spiral_post_artifact_max_bytes,
+    spiral_apps::{
+        ENCRYPTION_READ_BOUND, counts_as_it_came, known_encryption, opening_as_it_came,
+        room_encryption,
+    },
+    spiral_post::SpiralLivePostMarker,
 };
 
 /// How long the whole read may take: the server's versions, the download
@@ -383,6 +391,18 @@ impl Room {
     /// without the draft, too many pages or too long
     /// ([`SpiralThreadReadError`]).
     ///
+    /// In an encrypted room a marker in the clear is passed over: a server can
+    /// write one with the person's name on it. It fails when the room's
+    /// encryption can't be read.
+    ///
+    /// `None` too when the post the marker names was sent in the clear in a
+    /// room that is encrypted now, this one or another. It isn't opened as it
+    /// was sent, and an update would leave what came in the clear at its root,
+    /// so the draft goes out as a new post. That takes the post itself, from
+    /// the event cache, else one request of up to 10 s. A post that can't
+    /// be read, or whose room isn't joined or isn't known to be encrypted,
+    /// keeps its marker; an older marker is never looked for.
+    ///
     /// A known limit: the server picks the thread's events, so in an
     /// encrypted room it could replay one of the person's own genuine
     /// markers from another thread of the same room.
@@ -411,9 +431,41 @@ async fn read_live_post(
     bound: Duration,
 ) -> Result<Option<LivePost>, SpiralThreadReadError> {
     let root = EventId::parse(thread_root).map_err(SpiralThreadReadError::unavailable)?;
-    tokio::time::timeout(bound, read_live_post_pages(room, &root, draft_event_id))
+    let live = tokio::time::timeout(bound, read_live_post_pages(room, &root, draft_event_id))
         .await
-        .unwrap_or(Err(SpiralThreadReadError::TooLong))
+        .unwrap_or(Err(SpiralThreadReadError::TooLong))?;
+    Ok(match live {
+        Some(live) if is_refused_post(&room.client(), &live).await => None,
+        live => live,
+    })
+}
+
+/// How long the live post's own read may take, once its marker is known.
+const LIVE_POST_OPENING_BOUND: Duration = Duration::from_secs(10);
+
+/// Whether the post was sent in the clear in an encrypted room; false when
+/// that can't be told.
+async fn is_refused_post(client: &MatrixClient, live: &LivePost) -> bool {
+    let (Ok(room_id), Ok(event_id)) =
+        (RoomId::parse(&live.room_id), EventId::parse(&live.event_id))
+    else {
+        return false;
+    };
+    let Some(room) = client.get_room(&room_id).filter(|room| room.state() == RoomState::Joined)
+    else {
+        return false;
+    };
+    // In any other room no post is refused, and nothing need be read.
+    if room_encryption(&room) != RoomEncryption::Encrypted {
+        return false;
+    }
+    let read = room.load_or_fetch_event(&event_id, None);
+    match tokio::time::timeout(LIVE_POST_OPENING_BOUND, read).await {
+        Ok(Ok(post)) => {
+            opening_as_it_came(&post, RoomEncryption::Encrypted) == PostOpening::SentInClear
+        }
+        _ => false,
+    }
 }
 
 async fn read_live_post_pages(
@@ -421,6 +473,9 @@ async fn read_live_post_pages(
     root: &EventId,
     draft_event_id: &str,
 ) -> Result<Option<LivePost>, SpiralThreadReadError> {
+    let encryption = known_encryption(room, ENCRYPTION_READ_BOUND)
+        .await
+        .map_err(SpiralThreadReadError::unavailable)?;
     let mut read = LivePostRead::new(
         room.room_id().as_str(),
         root.as_str(),
@@ -442,7 +497,7 @@ async fn read_live_post_pages(
         for event in &page.chunk {
             // Decrypted when this device could; else as it came, typed
             // `m.room.encrypted`, which is how the crate tells it.
-            read.read(event.raw().json().get())?;
+            read.read(event.raw().json().get(), counts_as_it_came(event, encryption))?;
         }
         match page.next_batch_token {
             Some(next) if !read.is_done() => options.from = Some(next),
@@ -457,12 +512,13 @@ mod tests {
     use std::io::Write as _;
 
     use matrix_sdk::{
-        Client as MatrixClient,
+        Client as MatrixClient, EncryptionState,
         media::{MediaFormat, MediaRequestParameters},
         ruma::{api::MatrixVersion, events::room::EncryptedFile, mxc_uri},
         test_utils::{client::MockClientBuilder, mocks::MatrixMockServer},
     };
     use matrix_sdk_base::{crypto::AttachmentEncryptor, media::store::IgnoreMediaRetentionPolicy};
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
     use serde_json::json;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -474,6 +530,9 @@ mod tests {
     };
 
     use super::*;
+    use crate::spiral_apps::clear_action_tests::{
+        alice_and_bob, sent_encrypted, sent_encrypted_again,
+    };
 
     const DOWNLOAD_PATH: &str = "/_matrix/client/v1/media/download/localhost/artifact";
 
@@ -942,9 +1001,11 @@ mod tests {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room_id = matrix_sdk::ruma::room_id!("!dm:spiral.md");
-        server.sync_joined_room(&client, room_id).await;
+        let room = server.sync_joined_room(&client, room_id).await;
+        let _plain = server.mock_room_state_encryption().plain().mount_as_scoped().await;
+        room.request_encryption_state().await.unwrap();
         let own = client.user_id().unwrap().to_string();
-        (server, client.get_room(room_id).unwrap(), own)
+        (server, room, own)
     }
 
     /// A page of `events` (raw JSON texts, kept byte for byte), with `next`
@@ -995,13 +1056,13 @@ mod tests {
     }
 
     fn marker(event_id: &str, sender: &str, post: &str) -> String {
-        let content = LivePost {
-            room_id: "!group:spiral.md".to_owned(),
-            event_id: post.to_owned(),
-            room_name: "G".to_owned(),
-        }
-        .marker_content(spiral_app_artifact::LivePostAction::Published, "G", "$root");
-        message(event_id, sender, serde_json::from_str(&content).unwrap())
+        message(event_id, sender, marker_content(&live(post).unwrap()))
+    }
+
+    fn marker_content(live: &LivePost) -> serde_json::Value {
+        let content =
+            live.marker_content(spiral_app_artifact::LivePostAction::Published, "G", "$root");
+        serde_json::from_str(&content).unwrap()
     }
 
     fn words(event_id: &str, sender: &str) -> String {
@@ -1097,6 +1158,164 @@ mod tests {
         assert_eq!(read_promptly(&room).await, Err(SpiralThreadReadError::Undecryptable));
     }
 
+    /// A server can write a marker with the person's name on it: in an
+    /// encrypted room one in the clear never moves a draft to another post.
+    #[tokio::test]
+    async fn a_live_post_marker_in_clear_is_ignored_in_an_encrypted_room() {
+        let (server, room, own) = thread_room().await;
+        let encryption = EventFactory::new().room(room.room_id()).sender(room.own_user_id());
+        let encrypted =
+            JoinedRoomBuilder::new(room.room_id()).add_state_event(encryption.room_encryption());
+        server.sync_room(&room.client(), encrypted).await;
+        assert!(room.encryption_state().is_encrypted());
+        let events = [marker("$m2", &own, "$forged"), draft()];
+        serve_page(&server, None, page(&events, None), None).await;
+        assert_eq!(read_promptly(&room).await, Ok(None));
+    }
+
+    /// The person's own marker, as their other device or this one sent it.
+    #[tokio::test]
+    async fn a_decrypted_live_post_marker_is_read_in_an_encrypted_room() {
+        let stores = tempfile::tempdir().unwrap();
+        let (server, room, _bob, _bobs_room) = alice_and_bob(stores.path()).await;
+        let own = room.own_user_id().to_string();
+        let in_clear: serde_json::Value =
+            serde_json::from_str(&marker("$m1", &own, "$new")).unwrap();
+        let content = in_clear["content"].clone();
+        let (sent, _key) = sent_encrypted(&server, &room, "$m1", "m.room.message", content).await;
+        let events = [marker("$m2", &own, "$forged"), sent.to_string(), draft()];
+        serve_page(&server, None, page(&events, None), None).await;
+        assert_eq!(read_promptly(&room).await, Ok(live("$new")));
+    }
+
+    /// What a thread answers whose one marker names `$post` in the room
+    /// `!group:spiral.md`, joined with `encryption`, when the server answers
+    /// `answer` to the read of that post, made `reads` times.
+    async fn live_post_in(
+        encryption: EncryptionState,
+        answer: ResponseTemplate,
+        reads: u64,
+    ) -> Option<LivePost> {
+        let (server, room, own) = thread_room().await;
+        let group = JoinedRoomBuilder::new(matrix_sdk::ruma::room_id!("!group:spiral.md"));
+        let turned_on = EventFactory::new().sender(room.own_user_id()).room_encryption();
+        let group = server
+            .sync_room(
+                &room.client(),
+                if encryption.is_encrypted() { group.add_state_event(turned_on) } else { group },
+            )
+            .await;
+        if matches!(encryption, EncryptionState::NotEncrypted) {
+            let _plain = server.mock_room_state_encryption().plain().mount_as_scoped().await;
+            group.request_encryption_state().await.unwrap();
+        }
+        assert_eq!(format!("{:?}", group.encryption_state()), format!("{encryption:?}"));
+        serve_page(&server, None, page(&[marker("$m1", &own, "$post"), draft()], None), None).await;
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/rooms/!group:spiral.md/event/$post"))
+            .respond_with(answer)
+            .expect(reads)
+            .mount(server.server())
+            .await;
+        let read = read_promptly(&room).await.unwrap();
+        server.server().verify().await;
+        read
+    }
+
+    fn post_event(room_id: &str, event_id: &str, sender: &str) -> serde_json::Value {
+        let content = json!({ "msgtype": "com.spiral.app", "body": "Where to?" });
+        let mut event: serde_json::Value =
+            serde_json::from_str(&message(event_id, sender, content)).unwrap();
+        event["room_id"] = room_id.into();
+        event
+    }
+
+    /// It isn't opened as it was sent, so it is no post to update.
+    #[tokio::test]
+    async fn a_live_post_sent_in_clear_is_none_once_its_room_is_encrypted() {
+        let post = post_event("!group:spiral.md", "$post", "@example:localhost");
+        let answer = || ResponseTemplate::new(200).set_body_json(&post);
+        assert_eq!(live_post_in(EncryptionState::Encrypted, answer(), 1).await, None);
+        // Where it opens, or may, the marker stands and the post isn't read.
+        for encryption in [EncryptionState::NotEncrypted, EncryptionState::Unknown] {
+            assert_eq!(live_post_in(encryption, answer(), 0).await, live("$post"));
+        }
+    }
+
+    /// A read that fails is no answer about the post, nor is one this device
+    /// can't decrypt.
+    #[tokio::test]
+    async fn a_live_post_that_cannot_be_read_keeps_its_marker() {
+        let missing = json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." });
+        let mut undecryptable = post_event("!group:spiral.md", "$post", "@example:localhost");
+        undecryptable["type"] = "m.room.encrypted".into();
+        undecryptable["content"] = json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "ciphertext": "AwgAEnACgAkLmt6qF84IK++J7UDH2Za1YVchHyprqTqsg",
+            "session_id": "ZdvOU6jrO8gEaMSu1zHXZEtfVGHtwrt0fFyOeMHjGDs",
+        });
+        for answer in [
+            ResponseTemplate::new(404).set_body_json(missing),
+            ResponseTemplate::new(200).set_body_json(undecryptable),
+        ] {
+            let read = live_post_in(EncryptionState::Encrypted, answer, 1).await;
+            assert_eq!(read, live("$post"));
+        }
+    }
+
+    /// The thread's own room was encrypted after the post went out, and the
+    /// post sent since then is one to update.
+    #[tokio::test]
+    async fn in_the_threads_own_room_only_an_encrypted_live_post_is_updated() {
+        let stores = tempfile::tempdir().unwrap();
+        let (server, room, _bob, _bobs_room) = alice_and_bob(stores.path()).await;
+        let (room_id, own) = (room.room_id().as_str(), room.own_user_id().as_str());
+        let post = |event_id: &str| LivePost {
+            room_id: room_id.to_owned(),
+            event_id: event_id.to_owned(),
+            room_name: "G".to_owned(),
+        };
+        let clear = post_event(room_id, "$clear", own);
+        let content = clear["content"].clone();
+        let (mut encrypted, _key) =
+            sent_encrypted(&server, &room, "$encrypted", "m.room.message", content).await;
+        encrypted["room_id"] = room_id.into();
+
+        for (event, wanted) in [(clear, None), (encrypted, Some(post("$encrypted")))] {
+            let event_id = event["event_id"].as_str().unwrap();
+            let content = marker_content(&post(event_id));
+            let marker =
+                sent_encrypted_again(&server, &room, "$m1", "m.room.message", content).await;
+            let _thread = Mock::given(method("GET"))
+                .and(path_regex(RELATIONS_PATH))
+                .respond_with(page(&[marker.to_string(), draft()], None))
+                .mount_as_scoped(server.server())
+                .await;
+            let _post = Mock::given(method("GET"))
+                .and(path(format!("/_matrix/client/v3/rooms/{room_id}/event/{event_id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&event))
+                .expect(1)
+                .mount_as_scoped(server.server())
+                .await;
+            assert_eq!(read_promptly(&room).await, Ok(wanted), "{event_id}");
+        }
+    }
+
+    /// «No marker» would be a guess in a room that may be encrypted.
+    #[tokio::test]
+    async fn a_read_fails_when_the_rooms_encryption_cannot_be_read() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room =
+            server.sync_joined_room(&client, matrix_sdk::ruma::room_id!("!dm:spiral.md")).await;
+        server.mock_room_state_encryption().error500().mount().await;
+        serve_page(&server, None, page(&[draft()], None), None).await;
+        assert!(matches!(
+            read_promptly(&room).await,
+            Err(SpiralThreadReadError::Unavailable { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn an_endless_next_page_is_too_long() {
         let (server, room, own) = thread_room().await;
@@ -1147,8 +1366,6 @@ mod tests {
     #[tokio::test]
     async fn a_primed_event_cache_is_never_the_answer() {
         use matrix_sdk::ruma::{events::AnySyncTimelineEvent, serde::Raw};
-        use matrix_sdk_test::JoinedRoomBuilder;
-
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         assert!(client.event_cache().is_some(), "the event cache is on by default");
@@ -1165,6 +1382,7 @@ mod tests {
             )
             .await;
         let room = client.get_room(room_id).unwrap();
+        server.mock_room_state_encryption().plain().mount().await;
         let root = matrix_sdk::ruma::event_id!("$root");
 
         // Cache primed: the SDK's read answers it, without the newer marker.

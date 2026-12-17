@@ -43,9 +43,14 @@ use spiral_app_artifact::{
     origin_check, pack, pack_template, publish_destination, request_content, request_room_name,
     runtime_supported, seed_check, seed_content, shell_csp, thread_text, time_reply,
 };
+use spiral_app_state::PostOpening;
 use spiral_json::{Json, Numbers, Style};
 
-use crate::{room::Room, ruma::InteractivePostContent, spiral_apps::APP_MSGTYPE};
+use crate::{
+    room::Room,
+    ruma::InteractivePostContent,
+    spiral_apps::{APP_MSGTYPE, opening_as_it_came, room_encryption},
+};
 
 /// Pack a manifest and a module into the container a post's digest is of.
 /// The manifest is written as the text given, never re-serialised. The
@@ -496,33 +501,76 @@ pub struct SpiralPackedPost {
 /// Compact, keys sorted, `/` written `\/`: the same JSON as the iOS
 /// client's, whose keys come in no fixed order.
 ///
-/// `None` when `file_json` is not one JSON object; when the content is not
-/// one the SDK reads back as a post (a blank `app_id` or `sha256`, or a
-/// `file` without a `url` that is not blank, whatever the post's `url`):
-/// what a phone sends is what every reader's SDK reads; and when the text is
-/// past `spiral_post_content_max_bytes()` (46,031 bytes), the most content
+/// Refused as `NotAPost` when `file_json` is not one JSON object, and when the
+/// content is not one the SDK reads back as a post (a blank `app_id` or
+/// `sha256`, or a `file` without a `url` that is not blank, whatever the
+/// post's `url`): what a phone sends is what every reader's SDK reads.
+/// Refused as `TooLarge` when the text is past
+/// `spiral_post_content_max_bytes()` (46,031 bytes), the most content
 /// that still fits a homeserver's 65,536-byte event once Megolm-encrypted,
 /// its envelope and signatures included, in a room with or without
 /// encryption alike.
 #[matrix_sdk_ffi_macros::export]
-pub fn spiral_post_content_json(post: InteractivePostContent, file_json: String) -> Option<String> {
-    post_content_text(post, file_json).ok()
+pub fn spiral_post_content_json(
+    post: InteractivePostContent,
+    file_json: String,
+) -> Result<String, SpiralPostContentRefusal> {
+    post_content_text(post, file_json)
+}
+
+/// Whether `spiral_post_content_json` would refuse `post`, before its
+/// artifact is uploaded: with the same refusal, or none.
+///
+/// The upload's `file` isn't known yet, so the shortest one a reader fetches
+/// from stands in for it. It therefore never refuses a post that would fit;
+/// one within the last few hundred bytes of the bound passes here and is
+/// refused after the upload.
+#[matrix_sdk_ffi_macros::export]
+pub fn spiral_post_content_check(
+    post: InteractivePostContent,
+) -> Result<(), SpiralPostContentRefusal> {
+    post_content_text(post, SHORTEST_FILE.to_owned()).map(drop)
+}
+
+/// The shortest `file` a reader fetches from.
+const SHORTEST_FILE: &str = r#"{"url":"mxc://a/b"}"#;
+
+/// Why no content of a post was built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum SpiralPostContentRefusal {
+    /// The post's content is past `spiral_post_content_max_bytes()`: it would
+    /// not fit a homeserver's event once encrypted.
+    #[error("the content is too large")]
+    TooLarge,
+    /// The post and its file are not content every reader reads as a post.
+    #[error("the content is not a post")]
+    NotAPost,
+}
+
+impl From<SpiralPostContentRefusal> for SpiralPostEditRefusal {
+    fn from(refusal: SpiralPostContentRefusal) -> Self {
+        match refusal {
+            SpiralPostContentRefusal::TooLarge => Self::TooLarge,
+            SpiralPostContentRefusal::NotAPost => Self::NotAPost,
+        }
+    }
 }
 
 /// `spiral_post_content_json`'s content, or why there is none.
 fn post_content_text(
     post: InteractivePostContent,
     file_json: String,
-) -> Result<String, SpiralPostEditRefusal> {
+) -> Result<String, SpiralPostContentRefusal> {
     let body = post.body.clone();
     let mut content =
         JsonObject::from(InteractivePostContent { file_json: Some(file_json), url: None, ..post });
     // The conversion leaves out a `file` it can't read; a `file` that is no
     // object would be one no reader fetches from.
     if !content.get("file").is_some_and(serde_json::Value::is_object) {
-        return Err(SpiralPostEditRefusal::NotAPost);
+        return Err(SpiralPostContentRefusal::NotAPost);
     }
-    InteractivePostContent::from_message(&body, &content).ok_or(SpiralPostEditRefusal::NotAPost)?;
+    InteractivePostContent::from_message(&body, &content)
+        .ok_or(SpiralPostContentRefusal::NotAPost)?;
     content.insert("msgtype".to_owned(), APP_MSGTYPE.into());
     content.insert("body".to_owned(), body.into());
     content_text(&content)
@@ -531,13 +579,13 @@ fn post_content_text(
 /// Content written by the posts' own writer, so the text is the same
 /// whichever order the map keeps its keys in; refused past
 /// [`MAX_POST_CONTENT_BYTES`].
-fn content_text(content: &impl serde::Serialize) -> Result<String, SpiralPostEditRefusal> {
-    let text = serde_json::to_string(content).map_err(|_| SpiralPostEditRefusal::NotAPost)?;
+fn content_text(content: &impl serde::Serialize) -> Result<String, SpiralPostContentRefusal> {
+    let text = serde_json::to_string(content).map_err(|_| SpiralPostContentRefusal::NotAPost)?;
     let text = Json::parse(&text, Numbers::AsWritten)
-        .ok_or(SpiralPostEditRefusal::NotAPost)?
+        .ok_or(SpiralPostContentRefusal::NotAPost)?
         .encode(Style::Content);
     if text.len() > MAX_POST_CONTENT_BYTES {
-        return Err(SpiralPostEditRefusal::TooLarge);
+        return Err(SpiralPostContentRefusal::TooLarge);
     }
     Ok(text)
 }
@@ -569,9 +617,10 @@ impl Room {
     /// (`ReadFailed`: try again, never an answer about the post); it was
     /// deleted (`Redacted`, whatever its type); it is a message but no post
     /// (`NotAPost`); someone else sent it (`NotAuthor`); it is no message
-    /// (`NotEditable`). Last, the edit past
-    /// `spiral_post_content_max_bytes()` (`TooLarge`): an edit carries the
-    /// post's content twice, so it reaches the bound first.
+    /// (`NotEditable`), or a post sent in the clear in a room that is encrypted
+    /// now, in whose place a new one is sent (`NotEditable` too). Last, the
+    /// edit past `spiral_post_content_max_bytes()` (`TooLarge`): an edit
+    /// carries the post's content twice, so it reaches the bound first.
     pub async fn spiral_post_edit_content(
         &self,
         post: InteractivePostContent,
@@ -598,7 +647,23 @@ impl Room {
             .make_edit_event(&event_id, EditedContent::RoomMessage(new_content))
             .await
             .map_err(SpiralPostEditRefusal::from)?;
-        content_text(&edit)
+        if opening_as_it_came(&target, room_encryption(&self.inner)) == PostOpening::SentInClear {
+            return Err(SpiralPostEditRefusal::NotEditable);
+        }
+        Ok(content_text(&edit)?)
+    }
+
+    /// Whether `spiral_post_edit_content` would refuse to replace the post
+    /// `event_id` with `post`, before the new artifact is uploaded: a post
+    /// deleted or too large is told at once, with the same refusal. It reads
+    /// the event the same way, and knows as little of the upload as
+    /// `spiral_post_content_check`.
+    pub async fn spiral_post_edit_check(
+        &self,
+        post: InteractivePostContent,
+        event_id: String,
+    ) -> Result<(), SpiralPostEditRefusal> {
+        self.spiral_post_edit_content(post, SHORTEST_FILE.to_owned(), event_id).await.map(drop)
     }
 }
 
@@ -628,7 +693,8 @@ pub enum SpiralPostEditRefusal {
     /// The event was deleted.
     #[error("the event was deleted")]
     Redacted,
-    /// The event is no message: a state event, or another type.
+    /// The event is no message (a state event, or another type), or a post
+    /// sent in the clear in a room that is encrypted now.
     #[error("the event can't be edited")]
     NotEditable,
 }
@@ -1701,10 +1767,15 @@ mod tests {
             let text = spiral_post_content_json(post.clone(), file_json.clone());
             let wanted = &case["expect"];
             if wanted["content"].is_null() {
-                assert_eq!(text, None, "{name}");
+                let refusal = text.unwrap_err();
+                // Only the size and the post itself are known before the
+                // upload; the check never says what the content doesn't.
+                let checked = spiral_post_content_check(post);
+                assert!(checked.is_ok() || checked == Err(refusal), "{name}: {checked:?}");
                 continue;
             }
-            let text = text.unwrap_or_else(|| panic!("{name}: refused"));
+            assert_eq!(spiral_post_content_check(post.clone()), Ok(()), "{name}: it fits");
+            let text = text.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
             assert_eq!(text, wanted["text"].as_str().unwrap(), "{name}");
             let content: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(content, wanted["content"], "{name}");
@@ -1915,12 +1986,43 @@ mod tests {
     ) -> Result<String, SpiralPostEditRefusal> {
         let (server, room, me) = edit_room(None).await;
         server.mock_room_event().respond_with(answer(&me)).mount().await;
-        room.spiral_post_edit_content(edit_post(), EDIT_FILE.to_owned(), EDITED.to_owned()).await
+        // The check before the upload says the same of every one.
+        let checked = room.spiral_post_edit_check(edit_post(), EDITED.to_owned()).await;
+        let built = room
+            .spiral_post_edit_content(edit_post(), EDIT_FILE.to_owned(), EDITED.to_owned())
+            .await;
+        assert_eq!(checked.err(), built.as_ref().err().copied());
+        built
     }
 
     #[tokio::test]
     async fn the_persons_own_post_is_edited() {
         assert!(edit_of(own_post).await.is_ok());
+    }
+
+    /// Encryption was turned on while the thread was open, which still offers
+    /// the update.
+    #[tokio::test]
+    async fn a_clear_post_is_not_edited_once_its_room_is_encrypted() {
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let (server, room, me) = edit_room(None).await;
+        // `mock_room_event` would answer the sync below too.
+        wiremock::Mock::given(wiremock::matchers::path_regex("/event/"))
+            .respond_with(own_post(&me))
+            .mount(server.server())
+            .await;
+        let check = || room.spiral_post_edit_check(edit_post(), EDITED.to_owned());
+        assert_eq!(check().await, Ok(()));
+
+        let encryption = EventFactory::new().sender(room.inner.own_user_id()).room_encryption();
+        let turned_on = JoinedRoomBuilder::new(room.inner.room_id()).add_state_event(encryption);
+        server.sync_room(&room.inner.client(), turned_on).await;
+
+        assert_eq!(check().await, Err(SpiralPostEditRefusal::NotEditable));
+        let built =
+            room.spiral_post_edit_content(edit_post(), EDIT_FILE.to_owned(), EDITED.to_owned());
+        assert_eq!(built.await, Err(SpiralPostEditRefusal::NotEditable));
     }
 
     #[tokio::test]
@@ -2266,6 +2368,43 @@ mod tests {
         assert_eq!(content["sha256"], packed.post.sha256.as_str());
         assert_eq!(content["file"]["url"], "mxc://spiral.md/x");
         assert!(content.get("url").is_none());
+    }
+
+    /// Why a post can't be published is told, and told before its upload: at
+    /// the bound with the shortest file it passes, one byte past it is
+    /// `TooLarge` whatever the file.
+    #[test]
+    fn a_refused_post_says_why_before_its_upload() {
+        let post = edit_post();
+        let no_app = InteractivePostContent { app_id: " ".to_owned(), ..post.clone() };
+        assert_eq!(
+            spiral_post_content_check(no_app.clone()),
+            Err(SpiralPostContentRefusal::NotAPost)
+        );
+        assert_eq!(
+            spiral_post_content_json(no_app, EDIT_FILE.to_owned()),
+            Err(SpiralPostContentRefusal::NotAPost)
+        );
+        assert_eq!(
+            spiral_post_content_json(post.clone(), "not a file".to_owned()),
+            Err(SpiralPostContentRefusal::NotAPost)
+        );
+
+        let of_body =
+            |bytes: usize| InteractivePostContent { body: "x".repeat(bytes), ..post.clone() };
+        let empty = spiral_post_content_json(of_body(1), SHORTEST_FILE.to_owned()).unwrap();
+        let fits = MAX_POST_CONTENT_BYTES - empty.len() + 1;
+        assert_eq!(spiral_post_content_check(of_body(fits)), Ok(()));
+        for file in [SHORTEST_FILE, EDIT_FILE] {
+            assert_eq!(
+                spiral_post_content_json(of_body(fits + 1), file.to_owned()),
+                Err(SpiralPostContentRefusal::TooLarge)
+            );
+        }
+        assert_eq!(
+            spiral_post_content_check(of_body(fits + 1)),
+            Err(SpiralPostContentRefusal::TooLarge)
+        );
     }
 
     fn capability_of(name: &str) -> SpiralPostCapability {

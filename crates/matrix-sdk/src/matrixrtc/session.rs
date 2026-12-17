@@ -23,7 +23,10 @@ use std::{
     time::Duration,
 };
 
-use matrix_sdk_base::deserialized_responses::{RawAnySyncOrStrippedState, RawSyncOrStrippedState};
+use matrix_sdk_base::{
+    call_membership_lifetime::MAX_CALL_MEMBERSHIP_LIFETIME,
+    deserialized_responses::{RawAnySyncOrStrippedState, RawSyncOrStrippedState},
+};
 use matrix_sdk_common::{
     executor::{JoinHandle, spawn},
     timeout::timeout,
@@ -61,7 +64,8 @@ use super::{
     },
     membership::{
         ActiveFocus, CALL_MEMBER_EVENT_TYPE, DEFAULT_MEMBERSHIP_EXPIRY, LiveKitFocus,
-        RtcMembership, RtcMembershipContent, membership_id, membership_state_key, parse_membership,
+        RtcMembership, RtcMembershipContent, is_language_code, membership_id, membership_state_key,
+        parse_membership, parse_own_membership,
     },
     transport::{LiveKitTransport, TransportCredentials},
 };
@@ -326,7 +330,8 @@ pub struct JoinConfiguration {
     /// The language this participant speaks and wants to hear, published in
     /// the membership under [`MEMBERSHIP_LANGUAGE_FIELD`].
     ///
-    /// Written verbatim (an empty string counts as `None`); change it while
+    /// Written verbatim; a string that isn't shaped as a language code (1 to
+    /// 35 ASCII letters, digits and `-`) counts as `None`. Change it while
     /// joined with [`MatrixRtcSession::update_language`].
     ///
     /// [`MEMBERSHIP_LANGUAGE_FIELD`]: super::membership::MEMBERSHIP_LANGUAGE_FIELD
@@ -358,9 +363,10 @@ struct ParticipantFields {
     language: Option<String>,
 }
 
-/// An empty language is no language: never publish `""`.
+/// What every reader takes as no language is never published
+/// ([`is_language_code`]).
 fn normalise_language(language: Option<String>) -> Option<String> {
-    language.filter(|language| !language.is_empty())
+    language.filter(|language| is_language_code(language))
 }
 
 /// Our participation in the MatrixRTC session of a room.
@@ -858,7 +864,11 @@ impl MatrixRtcSession {
     /// call's, so a caller must not end the new call on an `Ended` it gets
     /// during or right after its `join()`.
     #[instrument(skip_all, fields(room_id = %self.room.room_id()))]
-    pub async fn join(&self, configuration: JoinConfiguration) -> Result<()> {
+    pub async fn join(&self, mut configuration: JoinConfiguration) -> Result<()> {
+        // Peers count no membership longer than the cap, and the refresh
+        // runs at half the expiry: a longer one would lapse unrefreshed.
+        configuration.membership_expiry =
+            configuration.membership_expiry.min(MAX_CALL_MEMBERSHIP_LIFETIME);
         let (attempt, dropped) = {
             let mut state = self.inner.state.lock().await;
             // A join dropped after it joined, while the lock was busy, left
@@ -2800,7 +2810,8 @@ struct CallReading {
 impl MatrixRtcSession {
     /// Read the call; see [`read_call`].
     async fn read_call(&self) -> Result<CallReading> {
-        read_call(&self.room, &self.inner.looked_up_members).await
+        let own_state_key = membership_state_key(&self.inner.user_id, &self.inner.device_id);
+        read_call(&self.room, &own_state_key, &self.inner.looked_up_members).await
     }
 
     /// Look the room membership of `user_ids` up on the homeserver, one
@@ -2909,8 +2920,14 @@ async fn look_up_membership(room: &Room, user_id: &UserId) -> Option<bool> {
 /// Our own membership is exempt: whether we are still in the room is the
 /// room's own state, and leaving our membership out would read as a wiped
 /// membership and re-publish it into the server's refusal.
+///
+/// Our own device's membership (under `own_state_key`) counts while it is in
+/// the room, whatever its age by this device's clock
+/// ([`parse_own_membership`]); every other one counts for its capped
+/// lifetime.
 async fn read_call(
     room: &Room,
+    own_state_key: &str,
     looked_up: &std::sync::Mutex<BTreeMap<OwnedUserId, bool>>,
 ) -> Result<CallReading> {
     let events = room
@@ -2932,7 +2949,12 @@ async fn read_call(
             continue;
         };
 
-        memberships.extend(parse_membership(
+        let parse = if envelope.state_key == own_state_key {
+            parse_own_membership
+        } else {
+            parse_membership
+        };
+        memberships.extend(parse(
             &envelope.state_key,
             &envelope.sender,
             envelope.origin_server_ts,
@@ -6500,6 +6522,54 @@ mod reconciliation_tests {
         assert_eq!(rotated_to, Some(0), "index 255 rotates to 0, the u8 wrap the wire allows");
     }
 
+    /// On a device whose clock runs more than four hours ahead, our own
+    /// membership, which starts at the server's time, is past its lifetime
+    /// by this device's clock the moment it syncs back. It is still ours and
+    /// still in the room: it is seen, and nothing republishes it.
+    #[async_test]
+    async fn test_our_own_membership_counts_whatever_this_devices_clock_says() {
+        let server = MatrixMockServer::new().await;
+        // Mounted before the generic state-send mock `joined_session` mounts.
+        let _delayed = Mock::given(method("PUT"))
+            .and(path_regex(r"^/_matrix/client/v3/rooms/.*/state/.*/.*"))
+            .and(query_param("org.matrix.msc4140.delay", "10000"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "delay_id": "delay-1" })),
+            )
+            .mount_as_scoped(server.server())
+            .await;
+        let (client, _room, session) = joined_session(&server).await;
+
+        let five_hours_ago = MilliSecondsSinceUnixEpoch(ruma::UInt::new_saturating(
+            u64::from(MilliSecondsSinceUnixEpoch::now().get()) - 5 * 3_600_000,
+        ));
+        let ours = EventFactory::new()
+            .call_membership_state(
+                client.user_id().unwrap().to_owned(),
+                client.device_id().unwrap().to_string(),
+            )
+            .set_livekit_focus(Some(room().to_string()), None, None, Some(SERVICE_URL.to_owned()))
+            .state_key(membership_state_key(client.user_id().unwrap(), client.device_id().unwrap()))
+            .event_id(event_id!("$ours"))
+            .server_ts(five_hours_ago);
+        server.sync_room(&client, JoinedRoomBuilder::new(room()).add_state_event(ours)).await;
+
+        // Past the echo's grace, a membership not seen is a wiped one.
+        {
+            let mut state = session.inner.state.lock().await;
+            let SessionState::Joined(joined) = &mut *state else { panic!("expected to be joined") };
+            joined.joined_at = std::time::Instant::now() - 2 * SELF_HEAL_ECHO_GRACE;
+        }
+        for _ in 0..3 {
+            session.synchronise_memberships().await.unwrap();
+        }
+
+        let state = session.inner.state.lock().await;
+        let SessionState::Joined(joined) = &*state else { panic!("expected to be joined") };
+        assert!(joined.own_membership_seen, "our membership is in the room");
+        assert!(joined.republish.is_none(), "nothing republishes it");
+    }
+
     /// Our own membership vanished (a delayed leave the server fired on a
     /// missed heartbeat): it is re-published under a NEW `created_ts`, the
     /// stale delayed leave is cancelled, and a fresh one is staged — the old
@@ -6936,6 +7006,80 @@ mod language_tests {
         .cast_unchecked()
     }
 
+    /// A membership of `sender`'s whose `created_ts`, `origin_server_ts` and
+    /// `expires` are as given, in milliseconds.
+    fn timed_membership(
+        sender: &str,
+        device_id: &str,
+        event_id: &str,
+        created_ts: u64,
+        origin_server_ts: u64,
+        expires: u64,
+    ) -> Raw<AnySyncStateEvent> {
+        Raw::new(&json!({
+            "type": CALL_MEMBER_EVENT_TYPE,
+            "state_key": format!("_{sender}_{device_id}_m.call"),
+            "sender": sender,
+            "event_id": event_id,
+            "origin_server_ts": origin_server_ts,
+            "content": {
+                "application": "m.call",
+                "call_id": "",
+                "scope": "m.room",
+                "device_id": device_id,
+                "membershipID": format!("{sender}:{device_id}"),
+                "expires": expires,
+                "created_ts": created_ts,
+                "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+                "foci_preferred": [],
+            },
+        }))
+        .unwrap()
+        .cast_unchecked()
+    }
+
+    /// A peer's membership starts no later than the server took it and
+    /// counts for four hours at most: Bob's phone runs seven minutes fast
+    /// and he is in the call; Carol's membership claims ten years and was
+    /// taken five hours ago, and she is not.
+    #[async_test]
+    async fn test_memberships_start_on_the_server_and_end_after_four_hours() {
+        const MINUTE: u64 = 60_000;
+        const HOUR: u64 = 60 * MINUTE;
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let sdk_room = server.sync_joined_room(&client, room()).await;
+        let session = sdk_room.matrix_rtc_session().unwrap();
+
+        let now: u64 = MilliSecondsSinceUnixEpoch::now().get().into();
+        let f = EventFactory::new();
+        let bob =
+            timed_membership("@bob:localhost", "BOB", "$bob-1", now + 7 * MINUTE, now, 4 * HOUR);
+        let carol = timed_membership(
+            "@carol:localhost",
+            "CAROL",
+            "$carol-1",
+            now - 5 * HOUR,
+            now - 5 * HOUR,
+            10 * 365 * 24 * HOUR,
+        );
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room())
+                    .add_state_event(bob)
+                    .add_state_event(carol)
+                    .add_state_event(f.member(owned_user_id!("@bob:localhost")))
+                    .add_state_event(f.member(owned_user_id!("@carol:localhost"))),
+            )
+            .await;
+
+        let memberships = session.memberships().await.unwrap();
+        let users: Vec<_> = memberships.iter().map(|m| m.user_id.as_str()).collect();
+        assert_eq!(users, ["@bob:localhost"]);
+        assert_eq!(u64::from(memberships[0].created_ts.get()), now, "Bob starts on the server");
+    }
+
     #[async_test]
     async fn test_join_publishes_the_configured_language() {
         let server = MatrixMockServer::new().await;
@@ -6957,7 +7101,9 @@ mod language_tests {
         let server = MatrixMockServer::new().await;
         let _delayed = mock_delayed_leaves(&server).await;
 
-        // An empty language is no language, not `""` on the wire.
+        // An empty language is no language, not `""` on the wire, and so is
+        // a string no reader takes as one.
+        assert_eq!(normalise_language(Some("uk UA".to_owned())), None);
         let (_client, _session) = joined_with(
             &server,
             JoinConfiguration { language: Some(String::new()), ..Default::default() },

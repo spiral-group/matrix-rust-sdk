@@ -51,15 +51,19 @@
 // timeline (Brief 0063 posture). It is the pure crate `spiral-app-state`,
 // beside the timeline, which `spiral_app_state.rs` exports (I2, W9 § 7).
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use eyeball_im::VectorDiff;
 use matrix_sdk::{
-    QueueWedgeError as SdkQueueWedgeError,
+    Client as SdkClient, EncryptionState, QueueWedgeError as SdkQueueWedgeError, Room as SdkRoom,
     encryption::LocalTrust,
     event_cache::{EventsOrigin, RoomEventCache, RoomEventCacheUpdate, TimelineVectorDiffs},
     ruma::{
-        EventId, OwnedDeviceId, OwnedTransactionId, UserId,
+        EventId, OwnedDeviceId, OwnedEventId, OwnedTransactionId, RoomId, UserId,
         events::{
             AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent,
             SyncMessageLikeEvent, relation::RelationType,
@@ -67,8 +71,12 @@ use matrix_sdk::{
         room_version_rules::RoomVersionRules,
     },
 };
-use matrix_sdk_base::event_cache::Event as CachedEvent;
+use matrix_sdk_base::{event_cache::Event as CachedEvent, store::RoomLoadSettings};
 use matrix_sdk_common::{SendOutsideWasm, SyncOutsideWasm};
+use matrix_sdk_ui::notification_client::{
+    NotificationItem, NotificationItemsRequest, NotificationStatus, RawNotificationEvent,
+};
+use spiral_app_state::{PostOpening, RoomEncryption, clear_action_counts, post_opening};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 
@@ -78,6 +86,8 @@ use crate::{
     room::Room,
     runtime::get_runtime_handle,
     task_handle::TaskHandle,
+    timeline::LazyTimelineItemProvider,
+    utils::AsyncRuntimeDropped,
 };
 
 /// The Interactive Post message type. Rendered inline as a timeline row.
@@ -272,6 +282,13 @@ impl Room {
     /// event JSON, so a caller can read custom content the typed FFI
     /// `TimelineEvent` cannot represent.
     ///
+    /// An Interactive Post action a server could have written itself is left
+    /// out: one that came in the clear, unless the room is known not to be
+    /// encrypted (`spiral_app_state::clear_action_counts`). When one came and
+    /// the room's encryption isn't known yet, it is asked of the server
+    /// first; without an answer within 10 s the whole read fails, for a list
+    /// with a move missing would read as complete.
+    ///
     /// Named apart from upstream's typed `load_or_fetch_event_with_relations`
     /// (26.10), which cannot carry custom content.
     pub async fn spiral_load_or_fetch_event_with_relations(
@@ -280,16 +297,7 @@ impl Room {
         filter: Option<RelationTypeFilter>,
     ) -> Result<SpiralEventWithRelations, ClientError> {
         let event_id = EventId::parse(event_id)?;
-        let filter = filter.map(|f| vec![RelationType::from(f)]);
-
-        let (event, relations) =
-            self.inner.load_or_fetch_event_with_relations(&event_id, filter, None).await?;
-
-        let event_json = event.into_raw().json().get().to_owned();
-        let relations_json =
-            relations.into_iter().map(|ev| ev.into_raw().json().get().to_owned()).collect();
-
-        Ok(SpiralEventWithRelations { event_json, relations_json })
+        read_with_relations(&self.inner, &event_id, filter, ENCRYPTION_READ_BOUND).await
     }
 
     /// A live view of this room's event cache, for observing event types the
@@ -307,7 +315,241 @@ impl Room {
             .event_cache()
             .ok_or_else(|| ClientError::from_str("The event cache is disabled", None))?;
         let (cache, _drop_handles) = event_cache.room(self.inner.room_id()).await?;
-        Ok(Arc::new(SpiralEventObserver { cache }))
+        Ok(Arc::new(SpiralEventObserver { room: self.inner.clone(), cache }))
+    }
+}
+
+/// [`Room::spiral_load_or_fetch_event_with_relations`], waiting at most
+/// `encryption_bound` for the room's encryption state when it needs it.
+async fn read_with_relations(
+    room: &SdkRoom,
+    event_id: &EventId,
+    filter: Option<RelationTypeFilter>,
+    encryption_bound: Duration,
+) -> Result<SpiralEventWithRelations, ClientError> {
+    let filter = filter.map(|f| vec![RelationType::from(f)]);
+    let (event, relations) =
+        room.load_or_fetch_event_with_relations(event_id, filter, None).await?;
+
+    let encryption = if relations.iter().any(is_clear_action) {
+        known_encryption(room, encryption_bound).await?
+    } else {
+        room_encryption(room)
+    };
+
+    let event_json = event.into_raw().json().get().to_owned();
+    let relations_json = relations
+        .into_iter()
+        .filter(|event| !is_refused_action(event, encryption))
+        .map(|event| event.into_raw().json().get().to_owned())
+        .collect();
+
+    Ok(SpiralEventWithRelations { event_json, relations_json })
+}
+
+/// How long a read of a post waits for the server to say whether the room is
+/// encrypted, when this device doesn't know it.
+pub(crate) const ENCRYPTION_READ_BOUND: Duration = Duration::from_secs(10);
+
+/// What this device knows of the room's encryption now.
+pub(crate) fn room_encryption(room: &SdkRoom) -> RoomEncryption {
+    as_rule_takes_it(room.encryption_state())
+}
+
+fn as_rule_takes_it(state: EncryptionState) -> RoomEncryption {
+    match state {
+        EncryptionState::NotEncrypted => RoomEncryption::NotEncrypted,
+        EncryptionState::Unknown => RoomEncryption::Unknown,
+        // Encrypted, its state events too or not.
+        _ => RoomEncryption::Encrypted,
+    }
+}
+
+/// The room's encryption, asked of the server when this device doesn't know
+/// it; an error when it is still not known after `bound`.
+pub(crate) async fn known_encryption(
+    room: &SdkRoom,
+    bound: Duration,
+) -> Result<RoomEncryption, ClientError> {
+    tokio::time::timeout(bound, room.request_encryption_state()).await.map_err(|_| {
+        ClientError::from_str("The room's encryption state could not be read in time", None)
+    })??;
+    match room_encryption(room) {
+        RoomEncryption::Unknown => {
+            Err(ClientError::from_str("The room's encryption state is not known", None))
+        }
+        known => Ok(known),
+    }
+}
+
+/// The rule of [`clear_action_counts`] for an event of a room whose
+/// encryption is `encryption`.
+pub(crate) fn counts_as_it_came(event: &CachedEvent, encryption: RoomEncryption) -> bool {
+    clear_action_counts(event.encryption_info().is_some(), encryption)
+}
+
+/// Whether a post runs, by how it came and by its room's encryption.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SpiralPostOpening {
+    /// It runs.
+    Opens,
+    /// It came in the clear, and this device doesn't know yet whether the room
+    /// is encrypted: the card waits as it does while loading, and the post
+    /// neither runs nor is refused.
+    RoomNotKnown,
+    /// It came in the clear in an encrypted room, where a server can write one
+    /// with anybody's name on it: it doesn't run.
+    SentInClear,
+}
+
+impl From<PostOpening> for SpiralPostOpening {
+    fn from(opening: PostOpening) -> Self {
+        match opening {
+            PostOpening::Opens => Self::Opens,
+            PostOpening::RoomNotKnown => Self::RoomNotKnown,
+            PostOpening::SentInClear => Self::SentInClear,
+        }
+    }
+}
+
+/// Whether a post, or a draft of one, runs: `came_in_clear` is its timeline
+/// item's (`LazyTimelineItemProvider::came_in_clear`), `encryption` the room's
+/// now (`RoomInfo.encryption_state`). Ask it again when either changes. Posts
+/// and their moves go by the same rule.
+#[matrix_sdk_ffi_macros::export]
+pub fn spiral_post_opening(came_in_clear: bool, encryption: EncryptionState) -> SpiralPostOpening {
+    post_opening(came_in_clear, as_rule_takes_it(encryption)).into()
+}
+
+#[matrix_sdk_ffi_macros::export]
+impl LazyTimelineItemProvider {
+    /// Whether what this item shows came in the clear: false while it is being
+    /// sent from here, and for one this device couldn't decrypt. An edit
+    /// applied to the item counts as what it shows: an encrypted one shows
+    /// what its sender encrypted, and one in the clear is never applied to an
+    /// encrypted item.
+    pub fn came_in_clear(&self) -> bool {
+        !self.0.is_local_echo()
+            && !self.0.content().is_unable_to_decrypt()
+            && self.0.encryption_info().is_none()
+    }
+}
+
+/// [`spiral_post_opening`] for a post read as an event of a room whose
+/// encryption is `encryption`. One this device couldn't decrypt is typed
+/// `m.room.encrypted`.
+pub(crate) fn opening_as_it_came(event: &CachedEvent, encryption: RoomEncryption) -> PostOpening {
+    let came_in_clear = event.encryption_info().is_none()
+        && event.kind.event_type().as_deref() != Some(spiral_app_state::ENCRYPTED_EVENT_TYPE);
+    post_opening(came_in_clear, encryption)
+}
+
+/// Whether this is an Interactive Post action, redacted or not, that this
+/// device did not decrypt. One it couldn't decrypt is none: it is typed
+/// `m.room.encrypted`, and comes again once it can be.
+fn is_clear_action(event: &CachedEvent) -> bool {
+    event.encryption_info().is_none()
+        && event.kind.event_type().as_deref() == Some(spiral_app_state::EVENT_TYPE)
+}
+
+/// Whether this is an action no app may hear of: the server's own word, as
+/// far as this device can tell. Dropped where Rust hands events out, so no
+/// app can forget to ask.
+pub(crate) fn is_refused_action(event: &CachedEvent, encryption: RoomEncryption) -> bool {
+    is_clear_action(event) && !counts_as_it_came(event, encryption)
+}
+
+/// A notification of an event of `room_id` as the app hears of it: one of an
+/// action that doesn't count is filtered out. `client` is the app's own.
+pub(crate) async fn checked_push(
+    client: &SdkClient,
+    room_id: &RoomId,
+    status: NotificationStatus,
+) -> NotificationStatus {
+    if let NotificationStatus::Event(item) = &status
+        && is_clear_action_push(item)
+        && !clear_action_counts(false, push_encryption(client, room_id, item).await)
+    {
+        return NotificationStatus::EventFilteredOut;
+    }
+    status
+}
+
+/// [`checked_push`] for each event of `requests`. One asked for in several
+/// rooms must count in each: which room it is in is the server's word.
+pub(crate) async fn checked_pushes<E>(
+    client: &SdkClient,
+    requests: &[NotificationItemsRequest],
+    mut statuses: BTreeMap<OwnedEventId, Result<NotificationStatus, E>>,
+) -> BTreeMap<OwnedEventId, Result<NotificationStatus, E>> {
+    for request in requests {
+        for event_id in &request.event_ids {
+            if let Some((event_id, result)) = statuses.remove_entry(event_id) {
+                let result = match result {
+                    Ok(status) => Ok(checked_push(client, &request.room_id, status).await),
+                    error => error,
+                };
+                statuses.insert(event_id, result);
+            }
+        }
+    }
+    statuses
+}
+
+/// Whether a notification is of an action this device did not decrypt.
+fn is_clear_action_push(item: &NotificationItem) -> bool {
+    let RawNotificationEvent::Timeline(raw) = &item.raw_event else {
+        return false;
+    };
+    !item.was_decrypted
+        && raw.get_field::<String>("type").ok().flatten().as_deref()
+            == Some(spiral_app_state::EVENT_TYPE)
+}
+
+/// The encryption of a notified room: encrypted as soon as anything says so,
+/// clear when something does and nothing says otherwise.
+///
+/// * `item` has it from the server alone: the notification client starts from
+///   an empty store, so a server that leaves the encryption state out passes an
+///   encrypted room for a clear one.
+/// * `client` knows its rooms as they were on the disk when it was made, and as
+///   it synced them since. A notification process syncs nothing, so it misses
+///   what the app wrote after that: a new room, or one encrypted meanwhile.
+/// * The disk is read for that, when neither says the room is encrypted. When
+///   it can't be read, the push goes by the other two: a server can't make that
+///   read fail, and a move in a clear room must still be told of.
+async fn push_encryption(
+    client: &SdkClient,
+    room_id: &RoomId,
+    item: &NotificationItem,
+) -> RoomEncryption {
+    let asked = match item.is_room_encrypted {
+        Some(true) => RoomEncryption::Encrypted,
+        Some(false) => RoomEncryption::NotEncrypted,
+        None => RoomEncryption::Unknown,
+    };
+    let loaded =
+        client.get_room(room_id).map_or(RoomEncryption::Unknown, |room| room_encryption(&room));
+    if [asked, loaded].contains(&RoomEncryption::Encrypted) {
+        return RoomEncryption::Encrypted;
+    }
+
+    let room = RoomLoadSettings::One(room_id.to_owned());
+    let stored = match client.state_store().get_room_infos(&room).await {
+        Ok(rooms) => rooms
+            .first()
+            .map_or(RoomEncryption::Unknown, |room| as_rule_takes_it(room.encryption_state())),
+        Err(error) => {
+            warn!(?error, "could not read the notified room from the store");
+            RoomEncryption::Unknown
+        }
+    };
+    if stored == RoomEncryption::Encrypted {
+        RoomEncryption::Encrypted
+    } else if [asked, loaded, stored].contains(&RoomEncryption::NotEncrypted) {
+        RoomEncryption::NotEncrypted
+    } else {
+        RoomEncryption::Unknown
     }
 }
 
@@ -933,6 +1175,7 @@ pub trait SpiralEventListener: SendOutsideWasm + SyncOutsideWasm {
 /// A type-filtered view over one room's event cache.
 #[derive(uniffi::Object)]
 pub struct SpiralEventObserver {
+    room: AsyncRuntimeDropped<SdkRoom>,
     cache: RoomEventCache,
 }
 
@@ -942,6 +1185,16 @@ impl SpiralEventObserver {
     /// later one, until the returned handle is dropped.
     ///
     /// Matching is exact, not a prefix: pass every type you want.
+    ///
+    /// An Interactive Post action that came in the clear is never delivered
+    /// in an encrypted room: a server could have written it
+    /// (`spiral_app_state::clear_action_counts`). While this device doesn't
+    /// know whether the room is encrypted, one is held back and the server is
+    /// asked, again at each later update and, between updates, ever more
+    /// rarely; everything else is delivered, an update at most 10 s late for
+    /// the question. Once the room is known not
+    /// to be encrypted, the cached events are delivered again, with those held
+    /// back.
     pub async fn subscribe(
         &self,
         event_types: Vec<String>,
@@ -955,25 +1208,49 @@ impl SpiralEventObserver {
         // this the hard way in `Timeline::add_listener` (#3535): spawn first
         // and a listener can be handed an update for state it has not been
         // given yet.
-        let initial = matching_events(&initial, &event_types, SpiralEventOrigin::Cache);
-        if !initial.is_empty() {
-            listener.on_events(initial);
-        }
+        let feed = Feed { room: self.room.clone(), event_types, listener };
+        let mut holds_back = feed.deliver(&initial, SpiralEventOrigin::Cache);
 
         let cache = self.cache.clone();
+        let mut retry_in = FIRST_HELD_BACK_RETRY;
 
         Ok(Arc::new(TaskHandle::new(get_runtime_handle().spawn(async move {
             loop {
-                match subscriber.recv().await {
+                // Tried again at every update, and while there is none, until
+                // the room's encryption is known: a sync that brings an update
+                // usually brings it too.
+                if holds_back
+                    && let Ok(encryption) =
+                        known_encryption(&feed.room, ENCRYPTION_READ_BOUND).await
+                {
+                    holds_back = false;
+                    if encryption == RoomEncryption::NotEncrypted {
+                        match cache.events().await {
+                            Ok(events) => {
+                                feed.deliver(&events, SpiralEventOrigin::Cache);
+                            }
+                            Err(error) => {
+                                error!(?error, "could not re-read the room event cache");
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let update = tokio::select! {
+                    update = subscriber.recv() => update,
+                    () = tokio::time::sleep(retry_in), if holds_back => {
+                        retry_in = (retry_in * 2).min(LAST_HELD_BACK_RETRY);
+                        continue;
+                    }
+                };
+
+                match update {
                     Ok(RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
                         diffs,
                         origin,
                     })) => {
-                        let events = events_from_diffs(diffs);
-                        let batch = matching_events(&events, &event_types, origin.into());
-                        if !batch.is_empty() {
-                            listener.on_events(batch);
-                        }
+                        holds_back |= feed.deliver(&events_from_diffs(diffs), origin.into());
                     }
 
                     // Read markers, membership and ephemeral events carry no
@@ -988,14 +1265,7 @@ impl SpiralEventObserver {
 
                         match cache.events().await {
                             Ok(events) => {
-                                let batch = matching_events(
-                                    &events,
-                                    &event_types,
-                                    SpiralEventOrigin::Cache,
-                                );
-                                if !batch.is_empty() {
-                                    listener.on_events(batch);
-                                }
+                                holds_back |= feed.deliver(&events, SpiralEventOrigin::Cache);
                             }
                             Err(error) => {
                                 error!(
@@ -1011,6 +1281,31 @@ impl SpiralEventObserver {
                 }
             }
         }))))
+    }
+}
+
+/// The waits between two questions about the room's encryption while an action
+/// is held back and nothing else happens: each twice the one before.
+const FIRST_HELD_BACK_RETRY: Duration = Duration::from_secs(2);
+const LAST_HELD_BACK_RETRY: Duration = Duration::from_secs(60);
+
+/// One subscription's listener, and what it is told.
+struct Feed {
+    room: AsyncRuntimeDropped<SdkRoom>,
+    event_types: Vec<String>,
+    listener: Box<dyn SpiralEventListener>,
+}
+
+impl Feed {
+    /// Hand the listener the events of its types. Whether an action in the
+    /// clear was held back because the room's encryption isn't known yet.
+    fn deliver(&self, events: &[CachedEvent], origin: SpiralEventOrigin) -> bool {
+        let encryption = room_encryption(&self.room);
+        let batch = matching_events(events, &self.event_types, origin, encryption);
+        if !batch.is_empty() {
+            self.listener.on_events(batch);
+        }
+        encryption == RoomEncryption::Unknown && events.iter().any(is_clear_action)
     }
 }
 
@@ -1041,7 +1336,8 @@ fn events_from_diffs(diffs: Vec<VectorDiff<CachedEvent>>) -> Vec<CachedEvent> {
     events
 }
 
-/// Keep the events whose type was asked for, as the FFI record.
+/// Keep the events whose type was asked for, as the FFI record, less the
+/// actions [`is_refused_action`] drops in a room of `encryption`.
 ///
 /// An event with no id is dropped: the caller's only way to deduplicate a
 /// re-delivery is the id, so one without it cannot be handled safely.
@@ -1049,9 +1345,11 @@ fn matching_events(
     events: &[CachedEvent],
     event_types: &[String],
     origin: SpiralEventOrigin,
+    encryption: RoomEncryption,
 ) -> Vec<SpiralObservedEvent> {
     events
         .iter()
+        .filter(|event| !is_refused_action(event, encryption))
         .filter_map(|event| {
             let event_type = event.kind.event_type()?;
             if !event_types.iter().any(|wanted| wanted == &event_type) {
@@ -1071,6 +1369,10 @@ fn matching_events(
 }
 
 #[cfg(test)]
+#[path = "spiral_clear_action_tests.rs"]
+pub(crate) mod clear_action_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -1085,7 +1387,9 @@ mod tests {
     use matrix_sdk_base::{
         crypto::SessionRecipientCollectionError, event_cache::Event as CachedEvent,
     };
-    use spiral_app_state::{EVENT_TYPE as ACTION_EVENT_TYPE, LOST_WRITE_REDACTION_REASON};
+    use spiral_app_state::{
+        EVENT_TYPE as ACTION_EVENT_TYPE, LOST_WRITE_REDACTION_REASON, RoomEncryption,
+    };
 
     use super::{
         APP_MSGTYPE, GENERATING_MSGTYPE, NOTICE_MSGTYPE, RawSendError, SpiralEventOrigin,
@@ -2874,7 +3178,12 @@ mod tests {
     fn observer_should_keep_only_the_requested_types() {
         let events = [cached(ACTION_EVENT_TYPE, "$a"), cached("m.room.message", "$b")];
 
-        let matched = matching_events(&events, &wanted(), SpiralEventOrigin::Sync);
+        let matched = matching_events(
+            &events,
+            &wanted(),
+            SpiralEventOrigin::Sync,
+            RoomEncryption::NotEncrypted,
+        );
 
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].event_id, "$a");
@@ -2892,7 +3201,8 @@ mod tests {
         ];
         let types = vec![ACTION_EVENT_TYPE.to_owned(), "com.spiral.other".to_owned()];
 
-        let matched = matching_events(&events, &types, SpiralEventOrigin::Sync);
+        let matched =
+            matching_events(&events, &types, SpiralEventOrigin::Sync, RoomEncryption::NotEncrypted);
 
         assert_eq!(matched.len(), 2);
     }
@@ -2903,8 +3213,12 @@ mod tests {
         // Asking for `com.spiral.app` must never hand back an action.
         let events = [cached(ACTION_EVENT_TYPE, "$a")];
 
-        let matched =
-            matching_events(&events, &["com.spiral.app".to_owned()], SpiralEventOrigin::Sync);
+        let matched = matching_events(
+            &events,
+            &["com.spiral.app".to_owned()],
+            SpiralEventOrigin::Sync,
+            RoomEncryption::NotEncrypted,
+        );
 
         assert!(matched.is_empty());
     }
@@ -2924,7 +3238,15 @@ mod tests {
             .cast_unchecked(),
         );
 
-        assert!(matching_events(&[no_id], &wanted(), SpiralEventOrigin::Sync).is_empty());
+        assert!(
+            matching_events(
+                &[no_id],
+                &wanted(),
+                SpiralEventOrigin::Sync,
+                RoomEncryption::NotEncrypted
+            )
+            .is_empty()
+        );
     }
 
     #[test]

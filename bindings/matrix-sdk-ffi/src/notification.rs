@@ -12,6 +12,9 @@
 // See the License for that specific language governing permissions and
 // limitations under the License.
 
+// Modified by the Spiral authors, 2026: a notification of an action that
+// doesn't count (`spiral_apps::checked_push`) is filtered out.
+
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use matrix_sdk_ui::notification_client::{
@@ -27,6 +30,7 @@ use crate::{
     error::ClientError,
     event::TimelineEvent,
     room::Room,
+    spiral_apps::{checked_push, checked_pushes}, // SPIRAL
 };
 
 #[derive(uniffi::Enum)]
@@ -279,7 +283,7 @@ impl NotificationClient {
         let item =
             self.inner.get_notification(&room_id, &event_id).await.map_err(ClientError::from)?;
 
-        Ok(item.into())
+        Ok(checked_push(&self.client.inner, &room_id, item).await.into()) // SPIRAL
     }
 
     /// Get several notification items in a single batch.
@@ -297,6 +301,7 @@ impl NotificationClient {
             requests.into_iter().map(TryInto::try_into).collect::<Result<Vec<_>, _>>()?;
 
         let items = self.inner.get_notifications(&requests).await?;
+        let items = checked_pushes(&self.client.inner, &requests, items).await; // SPIRAL
 
         let mut batch_result = HashMap::new();
         for (key, value) in items.into_iter() {

@@ -25,9 +25,11 @@
 //! The machines never see content: a post's text, an agent's model and the
 //! error behind a [`FailureCode`] stay with the app.
 //!
-//! [`tools`] is the exception, pure functions rather than a machine: the rules
+//! [`tools`] is an exception, pure functions rather than a machine: the rules
 //! of room tools read and write the tools themselves, a room's read and its
 //! timeline's tools events, so that both apps decide them alike.
+//! [`age_gate`] is one more: whether a person may use the app where a law on
+//! app stores and age applies.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -36,6 +38,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)
 )]
 
+pub mod age_gate;
 pub mod agents;
 pub mod connection;
 #[cfg(not(target_family = "wasm"))]

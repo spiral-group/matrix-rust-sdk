@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by the Spiral authors, 2026: `LazyTimelineItemProvider`'s item is
+// visible to the crate, for Spiral's `came_in_clear` in `spiral_apps.rs`.
 
 // Allow UniFFI to use methods marked as `#[deprecated]`.
 #![allow(deprecated)]
@@ -1607,7 +1610,7 @@ fn create_caption_edit(
 
 /// Wrapper to retrieve some timeline item info lazily.
 #[derive(Clone, uniffi::Object)]
-pub struct LazyTimelineItemProvider(Arc<matrix_sdk_ui::timeline::EventTimelineItem>);
+pub struct LazyTimelineItemProvider(pub(crate) Arc<matrix_sdk_ui::timeline::EventTimelineItem>);
 
 #[matrix_sdk_ffi_macros::export]
 impl LazyTimelineItemProvider {

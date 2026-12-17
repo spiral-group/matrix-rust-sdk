@@ -159,3 +159,13 @@ fn a_push_line_is_trimmed_before_it_is_cut() {
     assert_eq!(line(words).as_deref(), Some("emm2 placed O"));
     assert_eq!(line(" ".repeat(300)), None);
 }
+
+/// A push's own pick stays: one that draws nothing is no line, and never
+/// gives way to another language's.
+#[test]
+fn a_push_line_that_draws_nothing_is_none() {
+    let line =
+        |line: Value| action_notification(&ping(json!({ "line": line })), ME).unwrap().line("uk");
+    assert_eq!(line(json!("\u{3164}".repeat(300))), None);
+    assert_eq!(line(json!({"uk": "\u{200f}\u{2800}", "en": "Ann placed X at 4"})), None);
+}

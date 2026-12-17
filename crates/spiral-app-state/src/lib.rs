@@ -55,6 +55,7 @@ use spiral_json as json;
 mod action;
 mod bucket;
 mod completeness;
+mod encryption;
 mod fold;
 pub mod limits;
 mod mention;
@@ -73,6 +74,7 @@ pub use action::{
 };
 pub use bucket::TokenBucket;
 pub use completeness::{Completeness, completeness};
+pub use encryption::{PostOpening, RoomEncryption, clear_action_counts, post_opening};
 pub use fold::{Outcome, fold};
 pub use mention::{WriteClaims, WriteSummary};
 pub use notification::{ActionNotification, NotifyKind, action_notification, room_list_line};

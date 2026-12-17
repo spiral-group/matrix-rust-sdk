@@ -13,7 +13,7 @@
 // limitations under the License.
 //
 // Modified by the Spiral authors, 2026: builders for a left call membership and
-// a membership's created_ts.
+// a membership's created_ts; a call membership is taken by the server now.
 
 #![allow(missing_docs)]
 
@@ -1567,6 +1567,9 @@ impl EventFactory {
             Some(Duration::from_secs(3600)),
         ));
         event
+            // SPIRAL: a membership starts no later than the server took it,
+            // so one created now is taken now, not at the factory's counter.
+            .server_ts(MilliSecondsSinceUnixEpoch::now())
             .sender(user_id.clone())
             .state_key(CallMemberStateKey::new(user_id, device_id.into(), true).as_ref())
     }

@@ -300,8 +300,11 @@ pub enum LivePostReadError {
 ///   decrypt (it keeps its type, `m.room.encrypted`), one past
 ///   [`MAX_EVENT_BYTES`], or one `spiral-json` can't read as an object (whose
 ///   sender can't be told). It may be the newest marker.
-/// - The first one [`LivePost::from_event`] reads (one's own, by `sender` byte
-///   for byte) is the answer; every event after it is older and changes
+/// - Until the answer, an event the caller says can't be trusted as a marker
+///   (it came in the clear in an encrypted room, so it is the server's word) is
+///   never the answer, and the read goes on past it.
+/// - The first other one [`LivePost::from_event`] reads (one's own, by `sender`
+///   byte for byte) is the answer; every event after it is older and changes
 ///   nothing.
 ///
 /// A known limit: a marker is trusted by its sender and room, not by its
@@ -336,7 +339,9 @@ impl LivePostRead {
         }
     }
 
-    /// Reads the next event, older than every one before it.
+    /// Reads the next event, older than every one before it. `may_be_marker`
+    /// is whether it can be trusted as a marker: decrypted by this device, or
+    /// in a room that isn't encrypted.
     ///
     /// # Errors
     ///
@@ -344,7 +349,7 @@ impl LivePostRead {
     /// that may be one's own marker but can't be read as one: not decrypted,
     /// past [`MAX_EVENT_BYTES`], or not JSON `spiral-json` reads (whose
     /// sender can't be told).
-    pub fn read(&mut self, raw_event: &str) -> Result<(), LivePostReadError> {
+    pub fn read(&mut self, raw_event: &str, may_be_marker: bool) -> Result<(), LivePostReadError> {
         let json = Json::parse(raw_event, Numbers::AsWritten);
         let Some(event) = json.as_ref().and_then(Json::as_object) else {
             return self.unknown();
@@ -372,7 +377,9 @@ impl LivePostRead {
         if raw_event.len() > MAX_EVENT_BYTES || text("type") == Some(ENCRYPTED_TYPE) {
             return self.unknown();
         }
-        self.newest = LivePost::from_event_object(event, &self.own_user_id);
+        if may_be_marker {
+            self.newest = LivePost::from_event_object(event, &self.own_user_id);
+        }
         Ok(())
     }
 
@@ -404,7 +411,8 @@ impl LivePostRead {
 ///
 /// # Errors
 ///
-/// As [`LivePostRead::read`] and [`LivePostRead::finish`].
+/// As [`LivePostRead::read`], where every event may be a marker, and
+/// [`LivePostRead::finish`].
 pub fn newest_live_post<'a>(
     room_id: &str,
     thread_root: &str,
@@ -417,7 +425,7 @@ pub fn newest_live_post<'a>(
         if read.is_done() {
             break;
         }
-        read.read(event)?;
+        read.read(event, true)?;
     }
     read.finish()
 }
@@ -778,25 +786,33 @@ mod tests {
         let draft =
             format!(r#"{{"type":"m.room.message","event_id":"$draft","sender":"{AGENT}"}}"#);
         let mut read = LivePostRead::new("!dm:x", "$root", "$draft", OWN);
-        read.read(&own_marker("$m2", "$2")).unwrap();
+        read.read(&own_marker("$m2", "$2"), true).unwrap();
         assert!(!read.is_done(), "the draft is still to be met");
-        read.read(&draft).unwrap();
+        read.read(&draft, true).unwrap();
         assert!(read.is_done());
         // Older events change nothing, an undecryptable one of one's own
         // included.
         let older = format!(r#"{{"type":"m.room.encrypted","event_id":"$u","sender":"{OWN}"}}"#);
-        read.read(&older).unwrap();
-        read.read(&own_marker("$m1", "$1")).unwrap();
+        read.read(&older, true).unwrap();
+        read.read(&own_marker("$m1", "$1"), true).unwrap();
         assert_eq!(read.finish(), Ok(Some(live("!g:x", "$2"))));
     }
 
     #[test]
     fn a_read_that_never_met_the_draft_is_incomplete() {
         let mut read = LivePostRead::new("!dm:x", "$root", "$draft", OWN);
-        read.read(&own_marker("$m1", "$1")).unwrap();
+        read.read(&own_marker("$m1", "$1"), true).unwrap();
         assert!(!read.is_done());
         assert_eq!(read.finish(), Err(LivePostReadError::Incomplete));
         assert!(LivePostRead::new("!dm:x", "$root", "$root", OWN).finish().is_ok());
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_trusted_is_never_the_answer() {
+        let mut read = LivePostRead::new("!dm:x", "$root", "$root", OWN);
+        read.read(&own_marker("$m2", "$forged"), false).unwrap();
+        read.read(&own_marker("$m1", "$1"), true).unwrap();
+        assert_eq!(read.finish().unwrap().unwrap().event_id, "$1");
     }
 
     #[test]

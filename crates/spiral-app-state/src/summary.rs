@@ -127,27 +127,38 @@ impl Summary {
 }
 
 /// A line as a push and the room list show it: cleaned, trimmed, cut
-/// ([`capped_line`]), then trimmed again; `None` when nothing is left.
+/// ([`capped_line`]), then trimmed again; `None` when nothing is left to see
+/// ([`is_blank`]).
 ///
 /// Cleaned before the trim, so that white space behind a character that is
 /// taken out (a zero-width space) is trimmed too, and the cut keeps words, not
 /// a bare ellipsis.
 fn shown_line(line: &str) -> Option<String> {
-    let line = cut(cleaned_text(line).trim());
+    let line = cleaned_text(line);
     let line = line.trim();
-    (!line.is_empty()).then(|| line.to_owned())
+    let shown = cut(line);
+    // What the cut kept, less its ellipsis: a word past the cut isn't seen.
+    let kept = if shown == line { line } else { shown.trim_end_matches('…') };
+    (!is_blank(kept)).then(|| shown.trim().to_owned())
+}
+
+/// Whether the text draws nothing: only white space and characters with no
+/// shape of their own, which a trim doesn't take (a Hangul filler, a lone
+/// joiner or direction mark).
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|character| character.is_whitespace() || is_invisible(character))
 }
 
 /// A name drawn before a line (the room list's mover): its characters
 /// cleaned as a line's are ([`capped_line`]) and trimmed; `None` when nothing
-/// is left. A name is anyone's word too: one that closed the app's isolate or
-/// broke the row in two must not. Unlike a line it keeps every `@`: a row's
-/// name mentions no one, and a user ID such as `@roommate:…` must stay whole.
+/// is left to see. A name is anyone's word too: one that closed the app's
+/// isolate or broke the row in two must not. Unlike a line it keeps every `@`:
+/// a row's name mentions no one, and a user ID such as `@roommate:…` must stay
+/// whole.
 #[must_use]
 pub fn shown_name(name: &str) -> Option<String> {
     let name = name.chars().filter_map(cleaned).collect::<String>();
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    (!is_blank(&name)).then(|| name.trim().to_owned())
 }
 
 /// The primary subtag of a BCP 47 tag, or Java's `uk_UA`, lowercased;
@@ -250,7 +261,7 @@ fn without_room_mention(text: &[char]) -> String {
 
 /// Joiners, marks and fillers with no shape of their own: the soft hyphen, the
 /// combining grapheme joiner, variation selectors, Hangul fillers, the
-/// invisible operators and the tags among them.
+/// invisible operators, the blank braille pattern and the tags among them.
 fn is_invisible(character: char) -> bool {
     matches!(character,
         '\u{ad}'
@@ -260,6 +271,7 @@ fn is_invisible(character: char) -> bool {
         | '\u{200c}'..='\u{200f}'
         | '\u{2060}'..='\u{2064}'
         | '\u{206a}'..='\u{206f}'
+        | '\u{2800}'
         | '\u{3164}'
         | '\u{fe00}'..='\u{fe0f}'
         | '\u{ffa0}'
@@ -551,6 +563,22 @@ mod tests {
         );
         assert_eq!(shown_name(" \u{2066}\u{2069}\u{200b}\u{feff} "), None);
         assert_eq!(shown_name("Ann").as_deref(), Some("Ann"));
+        for nothing in ["\u{3164}", "\u{200f}", " \u{200c}\u{2800} "] {
+            assert_eq!(shown_name(nothing), None, "{nothing:?}");
+        }
         assert_eq!(shown_name("@roommate:spiral.md").as_deref(), Some("@roommate:spiral.md"));
+    }
+
+    /// Nothing to see is no line, the cut included; what a script needs stays
+    /// in a line with something to see.
+    #[test]
+    fn a_line_of_characters_that_draw_nothing_is_none() {
+        for nothing in ["\u{3164}", "\u{200f}", "\u{200c}", "\u{2800}", " \u{ad}\u{2060} "] {
+            assert_eq!(shown_line(nothing), None, "{nothing:?}");
+            assert_eq!(shown_line(&nothing.repeat(300)), None, "300 of {nothing:?}");
+        }
+        for seen in ["\u{200f}\u{5d0}", "\u{645}\u{6cc}\u{200c}\u{62e}", "\u{2764}\u{fe0f}"] {
+            assert_eq!(shown_line(seen).as_deref(), Some(seen));
+        }
     }
 }

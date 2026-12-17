@@ -26,6 +26,7 @@ use matrix_sdk::matrixrtc::{
     RtcCallIntent as SdkRtcCallIntent, RtcEncryptionKey, RtcMembership as SdkRtcMembership,
     RtcNotificationType as SdkRtcNotificationType, TransportCredentials as SdkTransportCredentials,
 };
+use matrix_sdk_base::call_membership_lifetime::MAX_CALL_MEMBERSHIP_LIFETIME;
 use matrix_sdk_common::{SendOutsideWasm, SyncOutsideWasm};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
@@ -54,7 +55,8 @@ pub struct MatrixRtcSession {
 /// How a session should be joined.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct MatrixRtcJoinConfiguration {
-    /// Lifetime of the published membership, in milliseconds.
+    /// Lifetime of the published membership, in milliseconds; at most four
+    /// hours, as long as any reader counts a membership.
     pub membership_expiry_ms: u64,
 
     /// Whether media must be end-to-end encrypted.
@@ -68,7 +70,8 @@ pub struct MatrixRtcJoinConfiguration {
 
     /// The language this participant speaks and wants to hear, published in
     /// the membership verbatim (e.g. `"uk"`, `"zh-Hans"`, `"pt-BR"`; never
-    /// case-folded). `None` or an empty string publishes no language.
+    /// case-folded). `None`, or a string that isn't 1 to 35 ASCII letters,
+    /// digits and `-`, publishes no language, and a member's reads so too.
     ///
     /// Membership state is not end-to-end encrypted: the homeserver and every
     /// room member can read it.
@@ -79,7 +82,8 @@ pub struct MatrixRtcJoinConfiguration {
 impl From<MatrixRtcJoinConfiguration> for SdkJoinConfiguration {
     fn from(value: MatrixRtcJoinConfiguration) -> Self {
         Self {
-            membership_expiry: Duration::from_millis(value.membership_expiry_ms),
+            membership_expiry: Duration::from_millis(value.membership_expiry_ms)
+                .min(MAX_CALL_MEMBERSHIP_LIFETIME),
             encrypt_media: value.encrypt_media,
             notification_type: value.notification_type.map(Into::into),
             call_intent: value.call_intent.map(Into::into),

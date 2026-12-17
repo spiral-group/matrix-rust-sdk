@@ -989,7 +989,7 @@ fn room_list_line_vectors() {
     let vectors: Value =
         serde_json::from_str(include_str!("data/room-list-line-vectors.json")).unwrap();
     let cases = vectors["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 53, "the file grew or shrank: update the count");
+    assert_eq!(cases.len(), 58, "the file grew or shrank: update the count");
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|case| {

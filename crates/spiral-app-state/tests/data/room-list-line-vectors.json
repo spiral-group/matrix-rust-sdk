@@ -477,6 +477,114 @@
    "expect": null
   },
   {
+   "name": "plain line of characters that draw nothing",
+   "event": {
+    "type": "com.spiral.app.action",
+    "event_id": "$move",
+    "sender": "@ann:spiral.md",
+    "origin_server_ts": 1000,
+    "content": {
+     "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$post"
+     },
+     "seq": 3,
+     "summary": {
+      "line": "\u3164\u200f"
+     }
+    }
+   },
+   "language": "en",
+   "expect": null
+  },
+  {
+   "name": "plain line of 300 that draw nothing, past the cap",
+   "event": {
+    "type": "com.spiral.app.action",
+    "event_id": "$move",
+    "sender": "@ann:spiral.md",
+    "origin_server_ts": 1000,
+    "content": {
+     "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$post"
+     },
+     "seq": 3,
+     "summary": {
+      "line": "\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164"
+     }
+    }
+   },
+   "language": "en",
+   "expect": null
+  },
+  {
+   "name": "plain line whose only word is past the cut",
+   "event": {
+    "type": "com.spiral.app.action",
+    "event_id": "$move",
+    "sender": "@ann:spiral.md",
+    "origin_server_ts": 1000,
+    "content": {
+     "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$post"
+     },
+     "seq": 3,
+     "summary": {
+      "line": "\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164\u3164x"
+     }
+    }
+   },
+   "language": "en",
+   "expect": null
+  },
+  {
+   "name": "plain line of blank braille",
+   "event": {
+    "type": "com.spiral.app.action",
+    "event_id": "$move",
+    "sender": "@ann:spiral.md",
+    "origin_server_ts": 1000,
+    "content": {
+     "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$post"
+     },
+     "seq": 3,
+     "summary": {
+      "line": "\u2800 \u2800"
+     }
+    }
+   },
+   "language": "en",
+   "expect": null
+  },
+  {
+   "name": "reader's line of characters that draw nothing, en not",
+   "event": {
+    "type": "com.spiral.app.action",
+    "event_id": "$move",
+    "sender": "@ann:spiral.md",
+    "origin_server_ts": 1000,
+    "content": {
+     "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$post"
+     },
+     "seq": 3,
+     "summary": {
+      "line": {
+       "en": "Ann placed X at 4",
+       "uk": "\u200c\u3164"
+      }
+     }
+    }
+   },
+   "language": "uk",
+   "expect": "Ann placed X at 4"
+  },
+  {
    "name": "no summary",
    "event": {
     "type": "com.spiral.app.action",

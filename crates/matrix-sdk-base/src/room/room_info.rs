@@ -15,7 +15,9 @@
 // Modified by the Spiral authors, 2026: the senders of call memberships known
 // not to be joined to the room, which no reading of the room's call counts;
 // the active service members count is kept until it is recomputed; the count
-// of service members known to be active.
+// of service members known to be active; a call membership starts no later
+// than the server took it and counts for at most `call_membership_lifetime`'s
+// cap, whatever its sender wrote.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -27,8 +29,8 @@ use bitflags::bitflags;
 use eyeball::Subscriber;
 use matrix_sdk_common::{ROOM_VERSION_FALLBACK, ROOM_VERSION_RULES_FALLBACK};
 use ruma::{
-    EventId, MxcUri, OwnedEventId, OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedUserId,
-    RoomAliasId, RoomId, RoomVersionId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, MxcUri, OwnedEventId, OwnedMxcUri, OwnedRoomAliasId,
+    OwnedRoomId, OwnedUserId, RoomAliasId, RoomId, RoomVersionId, UserId,
     api::client::sync::sync_events::v3::RoomSummary as RumaSummary,
     events::{
         AnyPossiblyRedactedStateEventContent, AnyStrippedStateEvent, AnySyncStateEvent,
@@ -72,7 +74,7 @@ use super::{
     RoomHero, RoomNotableTags, RoomState, RoomSummary,
 };
 use crate::{
-    MinimalStateEvent, StateChanges, StoreError,
+    MinimalStateEvent, StateChanges, StoreError, call_membership_lifetime,
     deserialized_responses::RawSyncOrStrippedState,
     latest_event::LatestEventValue,
     notification_settings::RoomNotificationMode,
@@ -485,17 +487,31 @@ impl BaseRoomInfo {
                             event_id: any_event.get_event_id().map(ToOwned::to_owned),
                         };
 
-                        if let Some(origin_server_ts) = any_event.get_origin_server_ts() {
-                            event.content.set_created_ts_if_none(origin_server_ts);
-                        }
+                        // SPIRAL: a membership starts no later than the
+                        // server took it, whatever `created_ts` its sender
+                        // wrote. Without the server's time (stripped state)
+                        // it can't be anchored, so it isn't kept: it would
+                        // start whenever its sender said.
+                        let Some(origin_server_ts) = any_event.get_origin_server_ts() else {
+                            return self.rtc_member_events.remove(&call_member_key).is_some();
+                        };
+                        call_membership_lifetime::anchor_on_server_time(
+                            &mut event.content,
+                            origin_server_ts,
+                        );
 
                         // Add the new event.
                         self.rtc_member_events.insert(call_member_key, event);
 
                         // Remove all events that don't contain any memberships
                         // anymore.
-                        self.rtc_member_events
-                            .retain(|_, ev| !ev.content.active_memberships(None).is_empty());
+                        // SPIRAL: counted by the capped lifetime, not the
+                        // sender's.
+                        let now = MilliSecondsSinceUnixEpoch::now();
+                        self.rtc_member_events.retain(|_, ev| {
+                            !call_membership_lifetime::live_call_memberships(&ev.content, None, now)
+                                .is_empty()
+                        });
 
                         true
                     } else {
@@ -1188,6 +1204,7 @@ impl RoomInfo {
     ///
     /// The vector is ordered by oldest membership to newest.
     fn active_matrix_rtc_memberships(&self) -> Vec<(CallMemberStateKey, MembershipData<'_>)> {
+        let now = MilliSecondsSinceUnixEpoch::now();
         let mut v = self
             .base_info
             .rtc_member_events
@@ -1197,8 +1214,11 @@ impl RoomInfo {
             .filter(|(state_key, _)| {
                 !self.base_info.rtc_member_senders_not_joined.contains(state_key.user_id())
             })
+            // SPIRAL: the capped lifetime, not the one its sender wrote.
             .flat_map(|(state_key, ev)| {
-                ev.content.active_memberships(None).into_iter().map(move |m| (state_key.clone(), m))
+                call_membership_lifetime::live_call_memberships(&ev.content, None, now)
+                    .into_iter()
+                    .map(move |m| (state_key.clone(), m))
             })
             .collect::<Vec<_>>();
         v.sort_by_key(|(_, m)| m.created_ts());

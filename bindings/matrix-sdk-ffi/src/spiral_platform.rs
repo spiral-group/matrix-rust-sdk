@@ -31,8 +31,10 @@
 // a call is refused and logged instead of deadlocking.
 //
 // `tools` is the other half: the room tools' rules, pure functions over what
-// the apps read (1.0.4, DECISIONS 2026-12-06).
+// the apps read (1.0.4, DECISIONS 2026-12-06). `age_gate` is the rule of who
+// may use the app where a law on app stores and age applies (1.0.5).
 
+mod age_gate;
 mod tools;
 
 use std::{

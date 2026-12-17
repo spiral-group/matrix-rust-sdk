@@ -44,7 +44,10 @@ use spiral_app_state::{
     is_lost_write_redaction, limits, parse_action, redaction, room_list_line,
 };
 
-use crate::room::Room;
+use crate::{
+    room::Room,
+    spiral_apps::{is_refused_action, room_encryption},
+};
 
 /// What one client knows of one post, and what it may write on it.
 #[derive(uniffi::Object)]
@@ -980,13 +983,15 @@ impl Room {
     /// line for some language (`latest_event_message_types`), so a move with
     /// no line never takes the room's last line or place, and a redacted one
     /// gives them back to the event before it. A move lifts the room as a
-    /// message does; it never counts as unread.
+    /// message does; it never counts as unread. One in the clear in an
+    /// encrypted room does neither, and has no line
+    /// (`spiral_app_state::clear_action_counts`).
     pub async fn spiral_latest_move_line(&self, language: String) -> Option<SpiralMoveLine> {
         let LatestEventValue::Remote(event) = self.inner.latest_event() else {
             return None;
         };
         let raw = event.raw();
-        if !is_action_type(raw) {
+        if !is_action_type(raw) || is_refused_action(&event, room_encryption(&self.inner)) {
             return None;
         }
         let line = room_list_line(raw.json().get(), &language)?;
@@ -1903,7 +1908,7 @@ mod tests {
         ))
         .unwrap();
         let cases = vectors["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 53);
+        assert_eq!(cases.len(), 58);
         for case in cases {
             let event =
                 case["event"].as_str().map_or_else(|| case["event"].to_string(), ToOwned::to_owned);
@@ -1998,6 +2003,7 @@ mod tests {
         let room_id = room_id!("!game:spiral.md");
         let room = server.sync_joined_room(&client, room_id).await;
         server.mock_room_state_encryption().plain().mount().await;
+        room.request_encryption_state().await.expect("the state is read");
         let latest_events = client.latest_events().await.expect("latest events run");
         assert!(latest_events.listen_to_room(room_id).await.expect("listens"), "the room");
         let ffi_room = Room::new(room.clone(), None);
@@ -2094,6 +2100,30 @@ mod tests {
         .await;
         settles_on(&room, "$m1").await;
         assert_eq!(ffi_room.spiral_latest_move_line("en".to_owned()).await, None);
+    }
+
+    /// A move in the clear, which a server can write with Alice's name on it,
+    /// takes neither the line nor the place of a room known to be encrypted;
+    /// one a room kept from before it was encrypted loses its line.
+    #[tokio::test]
+    async fn a_clear_move_has_no_line_in_an_encrypted_room() {
+        let (server, client, room, ffi_room) = game_room().await;
+        sync(&server, &client, vec![text_json("$m1", 1000), move_json("$move", 2000, LINES)]).await;
+        settles_on(&room, "$move").await;
+
+        let encryption = matrix_sdk_test::event_factory::EventFactory::new()
+            .room(room.room_id())
+            .sender(ruma::user_id!("@alice:spiral.md"));
+        let encrypted = matrix_sdk_test::JoinedRoomBuilder::new(room.room_id())
+            .add_state_event(encryption.room_encryption());
+        server.sync_room(&client, encrypted).await;
+        assert!(room.encryption_state().is_encrypted());
+        assert_eq!(ffi_room.spiral_latest_move_line("en".to_owned()).await, None);
+
+        sync(&server, &client, vec![text_json("$m2", 3000), move_json("$forged", 4000, LINES)])
+            .await;
+        settles_on(&room, "$m2").await;
+        assert_eq!(room.latest_event_timestamp().map(|ts| u64::from(ts.get())), Some(3000));
     }
 
     /// A move redacted live gives the room's latest event back to the one

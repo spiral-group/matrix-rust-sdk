@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // Modified by the Spiral authors, 2026: tests that only joined members of the
-// room count as being in its call.
+// room count as being in its call; tests that a call membership counts for at
+// most four hours, whatever its sender wrote.
 
 use ruma::{OwnedUserId, events::rtc::notification::CallIntent};
 
@@ -733,5 +734,176 @@ mod tests {
         client.receive_all_members(room.room_id(), &request, &response, &started).await.unwrap();
 
         assert!(!room.has_active_room_call());
+    }
+
+    // A call membership's lifetime is its sender's word. One that claims
+    // years showed a call in the room for years, and a ring there read as a
+    // call still on (the apps ask `has_active_room_call` before they ring);
+    // it counts for the four hours the apps write, and no longer.
+
+    /// Bob's membership claiming to last ten years: `created_ts` as he wrote
+    /// it, `server_ts` when the server took it.
+    fn bobs_years_long_call_member(
+        created_ts: MilliSecondsSinceUnixEpoch,
+        server_ts: MilliSecondsSinceUnixEpoch,
+    ) -> Raw<AnySyncStateEvent> {
+        let (application, foci_preferred) = foci_and_application();
+        let content = CallMemberEventContent::new(
+            application,
+            device_id!("DEVICE_0").to_owned(),
+            ActiveFocus::Livekit(ActiveLivekitFocus::new()),
+            foci_preferred,
+            Some(created_ts),
+            Some(Duration::from_secs(10 * 365 * 24 * 60 * 60)),
+        );
+        EventFactory::new()
+            .sender(User::Bob)
+            .event(content)
+            .state_key(bobs_state_key().as_ref())
+            .event_id(event_id!("$bob"))
+            .server_ts(server_ts)
+            .into()
+    }
+
+    fn bobs_state_key() -> CallMemberStateKey {
+        CallMemberStateKey::new(User::Bob.into(), Some("DEVICE_0_m.call".to_owned()), false)
+    }
+
+    fn years_long_call_member(minutes_ago: u32) -> Raw<AnySyncStateEvent> {
+        bobs_years_long_call_member(timestamp(minutes_ago), timestamp(minutes_ago))
+    }
+
+    fn minutes_from_now(minutes: u64) -> MilliSecondsSinceUnixEpoch {
+        MilliSecondsSinceUnixEpoch::from_system_time(
+            SystemTime::now() + Duration::from_secs(60 * minutes),
+        )
+        .expect("date out of range")
+    }
+
+    #[async_test]
+    async fn test_a_call_membership_claiming_years_is_over_after_four_hours() {
+        let (client, room, mut builder) = call_room().await;
+        sync_state(
+            &client,
+            &mut builder,
+            vec![years_long_call_member(4 * 60 + 1), joined(User::Bob)],
+        )
+        .await;
+
+        assert!(!room.has_active_room_call(), "a ring here is not a call still on");
+        assert_eq!(room.active_room_call_participants(), Vec::<OwnedUserId>::new());
+        assert!(!room.is_device_in_active_room_call(User::Bob.into(), device_id!("DEVICE_0")));
+    }
+
+    #[async_test]
+    async fn test_a_call_membership_claiming_years_counts_within_four_hours() {
+        let (client, room, mut builder) = call_room().await;
+        sync_state(&client, &mut builder, vec![years_long_call_member(3 * 60), joined(User::Bob)])
+            .await;
+
+        assert!(room.has_active_room_call());
+        assert_eq!(room.active_room_call_participants(), &[User::Bob]);
+    }
+
+    /// A caller whose phone runs seven minutes fast stamps `created_ts` seven
+    /// minutes ahead of the server: they are in the call, and their ring is
+    /// a call still on.
+    #[async_test]
+    async fn test_a_caller_with_a_fast_clock_is_in_the_call() {
+        let (client, room, mut builder) = call_room().await;
+        let fast = bobs_years_long_call_member(minutes_from_now(7), timestamp(0));
+        sync_state(&client, &mut builder, vec![fast, joined(User::Bob)]).await;
+
+        assert!(room.has_active_room_call());
+        assert_eq!(room.active_room_call_participants(), &[User::Bob]);
+    }
+
+    /// A start years ahead is the server's time, so it is over four hours
+    /// after the server took it, and isn't kept.
+    #[async_test]
+    async fn test_a_call_membership_starting_years_ahead_is_over_four_hours_after_the_server() {
+        let (client, room, mut builder) = call_room().await;
+        let ahead = bobs_years_long_call_member(
+            minutes_from_now(10 * 365 * 24 * 60),
+            timestamp(4 * 60 + 1),
+        );
+        sync_state(&client, &mut builder, vec![ahead, joined(User::Bob)]).await;
+
+        assert!(!room.has_active_room_call());
+        assert!(room.info.read().base_info.rtc_member_events.is_empty(), "not kept for good");
+    }
+
+    /// A membership kept while it counted is dropped once its four hours
+    /// have passed, at the next call-member event.
+    #[async_test]
+    async fn test_a_kept_membership_past_four_hours_is_dropped_at_the_next_call_member_event() {
+        let (client, room, mut builder) = call_room().await;
+        room.info.update(|info| {
+            let mut stale = years_long_call_member(4 * 60 + 1)
+                .deserialize()
+                .expect("a call member event")
+                .content();
+            let ruma::events::AnyPossiblyRedactedStateEventContent::CallMember(content) =
+                &mut stale
+            else {
+                panic!("a call member event");
+            };
+            info.base_info.rtc_member_events.insert(
+                bobs_state_key(),
+                crate::MinimalStateEvent {
+                    content: content.clone(),
+                    event_id: Some(event_id!("$bob").to_owned()),
+                },
+            );
+        });
+        assert_eq!(room.info.read().base_info.rtc_member_events.len(), 1);
+
+        sync_state(&client, &mut builder, vec![call_member(User::Carol, event_id!("$carol"), 5)])
+            .await;
+
+        let kept = room.info.read().base_info.rtc_member_events.clone();
+        assert_eq!(
+            kept.keys().map(|key| key.user_id().to_owned()).collect::<Vec<_>>(),
+            [User::Carol]
+        );
+    }
+
+    /// Stripped state (an invite) carries no server time: its memberships
+    /// can't be anchored, so none of them counts, with or without a
+    /// `created_ts`.
+    #[test]
+    fn test_a_stripped_call_membership_does_not_count() {
+        for created_ts in [None, Some(timestamp(1)), Some(minutes_from_now(10 * 365 * 24 * 60))] {
+            let (_, room) = make_room_test_helper(RoomState::Invited);
+            let mut content = serde_json::json!({
+                "application": "m.call",
+                "call_id": "",
+                "scope": "m.room",
+                "device_id": "DEVICE_0",
+                "expires": 14_400_000,
+                "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+                "foci_preferred": [],
+            });
+            if let Some(created_ts) = created_ts {
+                content["created_ts"] = serde_json::json!(created_ts);
+            }
+            let stripped: Raw<ruma::events::AnyStrippedStateEvent> = Raw::new(&serde_json::json!({
+                "type": "org.matrix.msc3401.call.member",
+                "state_key": bobs_state_key().as_ref(),
+                "sender": <&ruma::UserId>::from(User::Bob),
+                "content": content,
+            }))
+            .unwrap()
+            .cast_unchecked();
+
+            room.info.update_if(|info| {
+                info.handle_stripped_state_event(
+                    &mut RawStateEventWithKeys::try_from_raw_state_event(stripped)
+                        .expect("a valid stripped state event"),
+                )
+            });
+
+            assert!(!room.has_active_room_call(), "created_ts {created_ts:?}");
+        }
     }
 }

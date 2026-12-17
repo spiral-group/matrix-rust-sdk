@@ -14,7 +14,7 @@
 // limitations under the License.
 
 // Modified by the Spiral authors, 2026: exports MemberListRequest;
-// silent_event_types; latest_event_state_types.
+// silent_event_types; latest_event_state_types; call_membership_lifetime.
 
 #![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -34,6 +34,8 @@ use tokio_util::sync::CancellationToken;
 
 pub use crate::error::{Error, Result};
 
+// SPIRAL: how long a call membership counts, whatever its sender wrote.
+pub mod call_membership_lifetime;
 mod client;
 pub use client::RequestedRequiredStates;
 pub mod debug;

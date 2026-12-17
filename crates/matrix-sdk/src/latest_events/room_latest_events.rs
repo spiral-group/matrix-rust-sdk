@@ -15,7 +15,7 @@
 // Modified by the Spiral authors, 2026: a room showing no latest event is
 // back-paginated first; a back-pagination that failed is retried after the next
 // sync, a few times at most; the client's latest event state and message
-// types.
+// types, the latter as the room takes them.
 
 use std::{
     collections::HashMap,
@@ -361,7 +361,7 @@ impl RoomLatestEventsWriteGuard {
         let power_levels = power_levels.cloned();
         // SPIRAL: the client's latest event state and message types.
         let state_types = room.client().base_client().latest_event_state_types();
-        let message_types = room.client().base_client().latest_event_message_types();
+        let message_types = room.client().base_client().latest_event_message_types_in(room);
 
         // This filters each batch to spot a candidate and `Builder::new_remote`
         // filters the same events again when it computes the value afterwards.
@@ -377,8 +377,8 @@ impl RoomLatestEventsWriteGuard {
                     None,
                     &own_user_id,
                     power_levels.as_ref(),
-                    &state_types,   // SPIRAL
-                    &message_types, // SPIRAL
+                    &state_types,            // SPIRAL
+                    message_types.of(event), // SPIRAL
                 )
                 .is_break()
             });
@@ -693,6 +693,69 @@ mod tests {
             room_latest_events.read().await.for_room().get().await,
             LatestEventValue::Remote(_)
         );
+    }
+
+    /// SPIRAL: an event of a client's own type that came in the clear is no
+    /// candidate in an encrypted room: the backfill goes on past it.
+    #[async_test]
+    async fn test_a_backfill_goes_past_a_clear_latest_event_message_type() {
+        let room_id = room_id!("!r0");
+        let f = EventFactory::new().room(room_id).sender(user_id!("@bob:example.org"));
+
+        let server = MatrixMockServer::new().await;
+        let client = client_with_a_gap(&server, room_id).await;
+        client.base_client().set_latest_event_message_types(vec![
+            matrix_sdk_base::latest_event_state_types::LatestEventMessageType {
+                event_type: "com.example.move".to_owned(),
+                accepts: None,
+            },
+        ]);
+        // Not by a sync, which would start a backfill of its own.
+        let room = client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let encryption =
+            ruma::serde::Raw::new(&serde_json::json!({ "algorithm": "m.megolm.v1.aes-sha2" }))
+                .unwrap()
+                .deserialize_as_unchecked()
+                .unwrap();
+        room.update_room_info(|mut info| {
+            info.mark_encryption_state_synced();
+            info.set_encryption_event(Some(encryption));
+            (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await;
+        assert!(room.encryption_state().is_encrypted());
+
+        // In the user's own name: the backfill for read receipts ends there, so
+        // only the latest event's own goes on.
+        let forged = ruma::serde::Raw::new(&serde_json::json!({
+            "type": "com.example.move",
+            "event_id": "$forged",
+            "room_id": room_id,
+            "sender": client.user_id().unwrap(),
+            "origin_server_ts": 1,
+            "content": {},
+        }))
+        .unwrap()
+        .cast_unchecked::<ruma::events::AnyTimelineEvent>();
+        server
+            .mock_room_messages()
+            .match_from("prev_batch")
+            .ok(RoomMessagesResponseTemplate::default().end_token("older").events(vec![forged]))
+            .mock_once()
+            .mount()
+            .await;
+        server
+            .mock_room_messages()
+            .match_from("older")
+            .ok(RoomMessagesResponseTemplate::default()
+                .events(vec![f.text_msg("hello").event_id(event_id!("$message"))]))
+            .mock_once()
+            .mount()
+            .await;
+
+        // One update alone, so no second one starts another backfill.
+        let _room_latest_events = latest_events_of(&client, room_id).await;
+        wait_for_paginations(&server, 2).await;
     }
 
     /// A client whose `rooms` are joined and each hold a message from Bob, its

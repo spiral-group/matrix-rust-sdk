@@ -14,7 +14,8 @@
 
 // Modified by the Spiral authors, 2026: an event of a silent type
 // (`ClientBuilder::silent_event_types`) is filtered out, whatever push actions
-// it has; Room::update_active_service_members returns the count.
+// it has; Room::update_active_service_members returns the count;
+// `NotificationItem::was_decrypted`.
 
 use std::{
     collections::BTreeMap,
@@ -28,6 +29,7 @@ use futures_util::StreamExt as _;
 use itertools::Itertools;
 use matrix_sdk::{
     Client, ClientBuildError, SlidingSyncList, SlidingSyncMode,
+    deserialized_responses::EncryptionInfo,
     room::{PushContext, Room},
 };
 use matrix_sdk_base::{RoomState, StoreError, deserialized_responses::TimelineEvent};
@@ -541,11 +543,13 @@ impl NotificationClient {
     /// current user and are invites), and if the SDK concludes the room was in
     /// the invited state, and we didn't find the event by id, _then_ we'll use
     /// that stripped room member event.
+    ///
+    /// SPIRAL: see [`SyncedNotifications`].
     #[instrument(skip_all)]
     async fn try_sliding_sync(
         &self,
         requests: &[NotificationItemsRequest],
-    ) -> Result<BTreeMap<OwnedEventId, (OwnedRoomId, Option<RawNotificationEvent>)>, Error> {
+    ) -> Result<SyncedNotifications, Error> {
         const MAX_SLIDING_SYNC_ATTEMPTS: u64 = 3;
         // Serialize all the calls to this method by taking a lock at the
         // beginning, that will be dropped later.
@@ -568,7 +572,7 @@ impl NotificationClient {
 
         let timeline_event_handler = self.client.add_event_handler({
             let requests = requests.clone();
-            move |raw: Raw<AnySyncTimelineEvent>| async move {
+            move |raw: Raw<AnySyncTimelineEvent>, info: Option<EncryptionInfo>| async move {
                 match &raw.get_field::<OwnedEventId>("event_id") {
                     Ok(Some(event_id)) => {
                         let Some(request) =
@@ -584,7 +588,7 @@ impl NotificationClient {
                         // it.
                         handler_raw_notification.lock().unwrap().insert(
                             event_id.to_owned(),
-                            (room_id, Some(RawNotificationEvent::Timeline(raw))),
+                            (room_id, Some(RawNotificationEvent::Timeline(raw)), info.is_some()),
                         );
                     }
                     Ok(None) => {
@@ -633,7 +637,7 @@ impl NotificationClient {
                         // it.
                         handler_raw_notifications.lock().unwrap().insert(
                             event_id.to_owned(),
-                            (room_id, Some(RawNotificationEvent::Invite(raw))),
+                            (room_id, Some(RawNotificationEvent::Invite(raw)), false),
                         );
                         return;
                     }
@@ -772,7 +776,7 @@ impl NotificationClient {
                 if room.state() == RoomState::Invited {
                     if let Some((_, stripped_event)) = raw_invites.lock().unwrap().pop_first() {
                         notifications
-                            .insert(missing_event_id, (room_id.to_owned(), stripped_event));
+                            .insert(missing_event_id, (room_id.to_owned(), stripped_event, false));
                     }
                 } else {
                     debug!("the room isn't in the invited state");
@@ -815,6 +819,7 @@ impl NotificationClient {
         room: &Room,
         push_actions: Option<&[Action]>,
         raw_event: RawNotificationEvent,
+        was_decrypted: bool, // SPIRAL
         state_events: Vec<Raw<AnyStateEvent>>,
     ) -> Result<NotificationStatus, Error> {
         // A silent type (`ClientBuilder::silent_event_types`) is never a
@@ -833,8 +838,9 @@ impl NotificationClient {
             return Ok(NotificationStatus::EventFilteredOut);
         }
 
-        let notification_item =
+        let mut notification_item =
             NotificationItem::new(room, raw_event, push_actions, state_events).await?;
+        notification_item.was_decrypted = was_decrypted; // SPIRAL
 
         if self.client.is_user_ignored(notification_item.event.sender()).await {
             Ok(NotificationStatus::EventFilteredOut)
@@ -855,7 +861,7 @@ impl NotificationClient {
 
         let mut batch_result = BatchNotificationFetchingResult::new();
 
-        for (event_id, (room_id, raw_event)) in raw_events.into_iter() {
+        for (event_id, (room_id, raw_event, mut decrypted)) in raw_events.into_iter() {
             // At this point it should have been added by the sync, if it's not,
             // give up.
             let Some(room) = self.client.get_room(&room_id) else { return Err(Error::UnknownRoom) };
@@ -887,6 +893,7 @@ impl NotificationClient {
                     // decrypted first.
                     match self.retry_decryption(&room, timeline_event).await {
                         Ok(Some(timeline_event)) => {
+                            decrypted = timeline_event.encryption_info().is_some(); // SPIRAL
                             let push_actions = timeline_event.push_actions().map(ToOwned::to_owned);
                             (
                                 RawNotificationEvent::Timeline(timeline_event.into_raw()),
@@ -930,8 +937,9 @@ impl NotificationClient {
                 }
             };
 
-            let notification_status_result =
-                self.compute_status(&room, push_actions.as_deref(), raw_event, Vec::new()).await;
+            let notification_status_result = self
+                .compute_status(&room, push_actions.as_deref(), raw_event, decrypted, Vec::new())
+                .await;
 
             batch_result.insert(event_id, notification_status_result);
         }
@@ -980,11 +988,13 @@ impl NotificationClient {
         }
 
         let push_actions = timeline_event.push_actions().map(ToOwned::to_owned);
+        let was_decrypted = timeline_event.encryption_info().is_some(); // SPIRAL
 
         self.compute_status(
             &room,
             push_actions.as_deref(),
             RawNotificationEvent::Timeline(timeline_event.into_raw()),
+            was_decrypted, // SPIRAL
             state_events,
         )
         .await
@@ -1075,6 +1085,11 @@ pub struct NotificationItemsRequest {
     pub event_ids: Vec<OwnedEventId>,
 }
 
+/// SPIRAL: each event a sync found, its room, and whether the sync decrypted
+/// it, which it does when the room key is already here.
+type SyncedNotifications =
+    BTreeMap<OwnedEventId, (OwnedRoomId, Option<RawNotificationEvent>, bool)>;
+
 type BatchNotificationFetchingResult = BTreeMap<OwnedEventId, Result<NotificationStatus, Error>>;
 
 /// The Notification event as it was fetched from remote for the given
@@ -1135,6 +1150,10 @@ pub struct NotificationItem {
 
     /// The raw of the underlying event.
     pub raw_event: RawNotificationEvent,
+
+    /// SPIRAL: whether this device decrypted the event. An event in the clear
+    /// is the server's word as much as its sender's.
+    pub was_decrypted: bool,
 
     /// Display name of the sender.
     pub sender_display_name: Option<String>,
@@ -1264,6 +1283,7 @@ impl NotificationItem {
         let item = NotificationItem {
             event,
             raw_event,
+            was_decrypted: false, // SPIRAL: set by `compute_status`.
             sender_display_name,
             sender_avatar_url,
             is_sender_name_ambiguous,
@@ -1431,7 +1451,7 @@ mod tests {
 
         // Try to assert it's the same event (since we don't have an event id)
         // We can check its room, sender and membership state
-        let (in_room_id, event) = &result[&event_id];
+        let (in_room_id, event, _) = &result[&event_id];
         assert_eq!(room_id, in_room_id);
         assert_let!(Some(RawNotificationEvent::Invite(raw_invite)) = event);
 
@@ -1530,7 +1550,7 @@ mod tests {
 
         for push_actions in [Some(&[Action::Notify][..]), None] {
             let status = notification_client
-                .compute_status(&room, push_actions, marker(), Vec::new())
+                .compute_status(&room, push_actions, marker(), false, Vec::new())
                 .await
                 .expect("a status");
             assert_let!(NotificationStatus::EventFilteredOut = status);

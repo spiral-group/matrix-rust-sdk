@@ -18,10 +18,11 @@
 // client's latest event state types
 // (`BaseClient::set_latest_event_state_types`) are latest events, never from
 // a decrypted event; so are a client's latest event message types
-// (`BaseClient::set_latest_event_message_types`) its test takes, decrypted or
-// not, where the SDK takes nothing itself; the current value redacted is
-// erased, even when no scanned redaction names it, and an event scanned after
-// one that erases it no longer keeps it.
+// (`BaseClient::set_latest_event_message_types`) its test takes, decrypted or,
+// in a room that isn't encrypted, not, where the SDK takes nothing itself; the
+// current value redacted is erased, even when no scanned redaction names it,
+// and an event scanned after one that erases it no longer keeps it; an edit in
+// the clear of an encrypted event is refused, as the timeline refuses it.
 
 use std::{
     collections::HashMap,
@@ -116,8 +117,8 @@ impl Builder {
                     current_event.event_id().as_ref(),
                     own_user_id,
                     power_levels,
-                    &state_types,   // SPIRAL
-                    &message_types, // SPIRAL
+                    &state_types,            // SPIRAL
+                    message_types.of(event), // SPIRAL
                 ) {
                     // Let's continue, event is not suitable.
                     ControlFlow::Continue(FilterContinue {
@@ -150,7 +151,9 @@ impl Builder {
                             let original_encryption_info = event.kind.encryption_info();
 
                             let replacement = edit.kind.raw();
-                            let replacement_encryption_info = event.kind.encryption_info();
+                            // SPIRAL: was `event.kind`, so no edit ever failed
+                            // for coming in the clear.
+                            let replacement_encryption_info = edit.kind.encryption_info();
 
                             Some(
                                 match check_validity_of_replacement_events(
@@ -2228,7 +2231,7 @@ mod builder_tests {
         MAX_STORED_CHUNKS_TO_SCAN, NeedMoreEvents, RoomEventCache, RoomSendQueueUpdate,
     };
     use crate::{
-        Client, Error,
+        Client, EncryptionState, Error,
         send_queue::{AbstractProgress, LocalEcho, LocalEchoContent, RoomSendQueue, SendHandle},
         test_utils::client::MockClientBuilder,
     };
@@ -2528,6 +2531,35 @@ mod builder_tests {
         state_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType>,
         message_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType>,
     ) -> (String, u64) {
+        latest_in(EncryptionState::NotEncrypted, events, state_types, message_types).await
+    }
+
+    /// SPIRAL: makes the room known as `encryption`.
+    async fn set_encryption(room: &matrix_sdk_base::Room, encryption: EncryptionState) {
+        let event = encryption.is_encrypted().then(|| {
+            Raw::new(&json!({ "algorithm": "m.megolm.v1.aes-sha2" }))
+                .unwrap()
+                .deserialize_as_unchecked()
+                .unwrap()
+        });
+        room.update_room_info(|mut info| {
+            if !encryption.is_unknown() {
+                info.mark_encryption_state_synced();
+                info.set_encryption_event(event);
+            }
+            (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await;
+        assert_eq!(format!("{:?}", room.encryption_state()), format!("{encryption:?}"));
+    }
+
+    /// SPIRAL: [`latest_with`], in a room known as `encryption`.
+    async fn latest_in(
+        encryption: EncryptionState,
+        events: Vec<matrix_sdk_base::deserialized_responses::TimelineEvent>,
+        state_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventStateType>,
+        message_types: Vec<matrix_sdk_base::latest_event_state_types::LatestEventMessageType>,
+    ) -> (String, u64) {
         let room_id = room_id!("!r0");
         let event_cache_store = MemoryStore::new();
         event_cache_store
@@ -2562,7 +2594,8 @@ mod builder_tests {
             })
             .build()
             .await;
-        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let room = client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        set_encryption(&room, encryption).await;
         let event_cache = client.event_cache().unwrap();
         let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
 
@@ -2763,7 +2796,8 @@ mod builder_tests {
             })
             .build()
             .await;
-        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let room = client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        set_encryption(&room, EncryptionState::NotEncrypted).await;
         let event_cache = client.event_cache().unwrap();
         let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
 
@@ -2870,16 +2904,17 @@ mod builder_tests {
         });
     }
 
-    /// SPIRAL: a decrypted move is the latest event too.
-    #[async_test]
-    async fn test_remote_a_decrypted_latest_event_message_type() {
+    /// SPIRAL: `event` as this device decrypts it.
+    fn decrypted(
+        event: &serde_json::Value,
+    ) -> matrix_sdk_base::deserialized_responses::TimelineEvent {
         use matrix_sdk_base::deserialized_responses::{
             AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, VerificationState,
         };
 
-        let decrypted = TimelineEvent::from_decrypted(
+        TimelineEvent::from_decrypted(
             DecryptedRoomEvent {
-                event: Raw::new(&move_json("$move", 2, true, false)).unwrap().cast_unchecked(),
+                event: Raw::new(event).unwrap().cast_unchecked(),
                 encryption_info: Arc::new(EncryptionInfo {
                     sender: user_id!("@ann:matrix.org").to_owned(),
                     sender_device: None,
@@ -2894,9 +2929,94 @@ mod builder_tests {
                 unsigned_encryption_info: None,
             },
             None,
+        )
+    }
+
+    /// SPIRAL: a decrypted move is the latest event too, whatever this device
+    /// knows of the room.
+    #[async_test]
+    async fn test_remote_a_decrypted_latest_event_message_type() {
+        for encryption in
+            [EncryptionState::Encrypted, EncryptionState::NotEncrypted, EncryptionState::Unknown]
+        {
+            let events =
+                vec![message_event("$ev0", 1), decrypted(&move_json("$move", 2, true, false))];
+            assert_eq!(
+                latest_in(encryption, events, Vec::new(), move_types()).await,
+                ("$move".to_owned(), 2)
+            );
+        }
+    }
+
+    /// SPIRAL: a move in the clear, which a server can write with Ann's name
+    /// on it, never takes an encrypted room's line or place, nor a room's
+    /// whose encryption isn't known: the event before it keeps them.
+    #[async_test]
+    async fn test_remote_a_clear_move_never_takes_an_encrypted_rooms_line() {
+        for encryption in [EncryptionState::Encrypted, EncryptionState::Unknown] {
+            let events = vec![
+                decrypted(&move_json("$move", 1, true, false)),
+                move_event("$forged", 2, true, false),
+            ];
+            assert_eq!(
+                latest_in(encryption, events, Vec::new(), move_types()).await,
+                ("$move".to_owned(), 1)
+            );
+        }
+    }
+
+    /// SPIRAL: a message of `@ann:matrix.org`, and her edit of it.
+    fn message_and_edit() -> (serde_json::Value, serde_json::Value) {
+        let message = |event_id: &str, ts: u64, content: serde_json::Value| {
+            json!({
+                "type": "m.room.message",
+                "event_id": event_id,
+                "sender": "@ann:matrix.org",
+                "origin_server_ts": ts,
+                "room_id": "!r0",
+                "content": content
+            })
+        };
+        (
+            message("$ev0", 1, json!({ "msgtype": "m.text", "body": "hello" })),
+            message(
+                "$edit",
+                2,
+                json!({
+                    "msgtype": "m.text",
+                    "body": "* goodbye",
+                    "m.new_content": { "msgtype": "m.text", "body": "goodbye" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$ev0" }
+                }),
+            ),
+        )
+    }
+
+    /// SPIRAL: an edit in the clear of an encrypted message is no edit of it,
+    /// as in the timeline: a server can write one with the sender's name.
+    #[async_test]
+    async fn test_remote_a_clear_edit_of_an_encrypted_event_is_not_the_latest_event() {
+        let (message, edit) = message_and_edit();
+        let forged = matrix_sdk_base::deserialized_responses::TimelineEvent::from_plaintext(
+            Raw::new(&edit).unwrap().cast_unchecked(),
         );
-        let events = vec![message_event("$ev0", 1), decrypted];
-        assert_eq!(latest_with(events, Vec::new(), move_types()).await, ("$move".to_owned(), 2));
+        let events = vec![decrypted(&message), forged];
+        assert_eq!(
+            latest_in(EncryptionState::Encrypted, events, Vec::new(), Vec::new()).await,
+            ("$ev0".to_owned(), 1)
+        );
+    }
+
+    /// SPIRAL: an encrypted edit of an encrypted message is the latest event,
+    /// as ever.
+    #[async_test]
+    async fn test_remote_an_encrypted_edit_of_an_encrypted_event() {
+        let (message, edit) = message_and_edit();
+        let events = vec![decrypted(&message), decrypted(&edit)];
+        assert_eq!(
+            latest_in(EncryptionState::Encrypted, events, Vec::new(), Vec::new()).await,
+            ("$edit".to_owned(), 2)
+        );
     }
 
     #[async_test]

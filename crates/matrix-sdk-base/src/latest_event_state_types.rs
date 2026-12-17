@@ -46,6 +46,8 @@ use ruma::{
     serde::Raw,
 };
 
+use crate::{BaseClient, EncryptionState, Room, deserialized_responses::TimelineEvent};
+
 /// A client's own test of an event the rest of a [`LatestEventStateType`]
 /// takes: the event as received, and the user the latest event is for.
 pub type LatestEventStateTest =
@@ -121,8 +123,9 @@ pub fn is_suitable_state_event(
 ///
 /// For a type the SDK doesn't take as a latest event itself: an event of
 /// `event_type` that is not redacted, and that `accepts`, if set, takes, is
-/// suitable, sent in the clear or decrypted. One `accepts` refuses is not, and
-/// the room keeps the latest event before it.
+/// suitable, decrypted or, in a room that isn't encrypted, sent in the clear
+/// ([`RoomLatestEventMessageTypes`]). One `accepts` refuses is not, and the
+/// room keeps the latest event before it.
 #[derive(Clone)]
 pub struct LatestEventMessageType {
     /// The event's `type`, compared exactly.
@@ -137,6 +140,37 @@ impl fmt::Debug for LatestEventMessageType {
             .field("event_type", &self.event_type)
             .field("accepts", &self.accepts.is_some())
             .finish()
+    }
+}
+
+/// The client's latest event message types, as one room takes them: an event
+/// that came in the clear is suitable only in a room known not to be
+/// encrypted. A server can write one with anybody's name on it, and in an
+/// encrypted room it would stand where every real event of the type was
+/// decrypted.
+#[derive(Clone, Debug, Default)]
+pub struct RoomLatestEventMessageTypes {
+    types: Arc<[LatestEventMessageType]>,
+    takes_clear: bool,
+}
+
+impl RoomLatestEventMessageTypes {
+    /// `types` in a room whose encryption is `encryption`.
+    pub fn new(types: Arc<[LatestEventMessageType]>, encryption: EncryptionState) -> Self {
+        Self { types, takes_clear: matches!(encryption, EncryptionState::NotEncrypted) }
+    }
+
+    /// The types to test `event` against: none when the room can't take it.
+    pub fn of(&self, event: &TimelineEvent) -> &[LatestEventMessageType] {
+        if self.takes_clear || event.encryption_info().is_some() { &self.types } else { &[] }
+    }
+}
+
+impl BaseClient {
+    /// This client's latest event message types
+    /// ([`Self::set_latest_event_message_types`]), as `room` takes them.
+    pub fn latest_event_message_types_in(&self, room: &Room) -> RoomLatestEventMessageTypes {
+        RoomLatestEventMessageTypes::new(self.latest_event_message_types(), room.encryption_state())
     }
 }
 
